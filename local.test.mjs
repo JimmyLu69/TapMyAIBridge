@@ -124,6 +124,14 @@ test('isolated local providers: SSE, model lifecycle, jobs, authorization, docum
     assert.equal(done.content,name);
     assert.equal(done.reasoning,'plan');
     assert.equal((await (await request(name,'/bridge/tasks/'+id+'/receipt')).json()).state,'done');
+    const note = '/bridge/tasks/'+id+'/receipt';
+    const {token} = await (await request(name,note+'-ticket',{})).json();
+    const headers = {Authorization:'TapMyAIReceipt '+token};
+    const other = name === 'ollama' ? 'lmstudio' : 'ollama';
+    assert.equal((await fetch(base+'/local/'+other+note,{headers})).status,401);
+    const proof = await (await fetch(base+'/local/'+name+note,{headers})).json();
+    assert.equal(proof.id,id);
+    assert.deepEqual(Object.keys(proof).sort(),['id','seconds','state','tokens']);
     assert.equal((await request(name==='ollama'?'lmstudio':'ollama','/bridge/tasks/'+id)).status,404);
     assert(!readFileSync(join(root,'task-results-'+name,id+'.json'),'utf8').includes(keys[name]));
   }

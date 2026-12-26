@@ -29,10 +29,10 @@
 </ul>
 <p>Use HTTPS for public endpoints. HTTP has no encryption of its own. Use it only on a network you trust or inside a verified Tailscale connection. The app does not configure or verify your VPN. We cannot control your computer, its logs, Tailscale, a provider’s retention or where a provider processes data.</p>
 <h2>Permissions and control</h2>
-<p>Local network access connects to your computer. Camera access scans pairing codes. You can select photos or files, dictate with the microphone and speech recognition, enable system authentication for app lock, and opt into task notifications or Live Activities. The app receives an authentication result, not biometric templates. Receipts contain task status and usage metadata. Lock screen progress may be visible to others. Manage system permissions in Settings on your device.</p>
+<p>Local network access connects to your computer. Camera access scans pairing codes. You can select photos or files, dictate with the microphone and speech recognition, enable system authentication for app lock, and opt into task notifications or Live Activities. The app receives an authentication result, not biometric templates. Receipts contain task status and usage metadata. Starting with TapMyAI 1.2 and Bridge 2.0.1, the system download uses a one-time ticket valid only for a single task receipt. The operating system may follow a redirect. Use the direct Bridge address and do not redirect it. Lock screen progress may be visible to others. Manage system permissions in Settings on your device.</p>
 <p>In TapMyAI, open connection settings and choose Privacy &amp; Support to revoke a destination or remove a server in server management. Revocation blocks new requests. It cannot recall sent data or stop a task already running on the computer. Stop tasks separately. Contact the operator of any external service for access, correction or deletion there.</p>
 <h2>Retention and removal</h2>
-<p>Local records remain until removed. Permanently remove deleted chats from Recently Deleted. Manage saved memories, documents, device AI conversations and work records separately. Removing a phone profile does not erase computer data. Review sync before deleting synced conversations. Bridge 2.0 prunes finished jobs at cleanup after seven days or beyond the most recent 100. Desktop chat history, local copies, service logs and exported backups have separate retention.</p>
+<p>Local records remain until removed. Permanently remove deleted chats from Recently Deleted. Manage saved memories, documents, device AI conversations and work records separately. Removing a phone profile does not erase computer data. Review sync before deleting synced conversations. Bridge 2.0.x prunes finished jobs at cleanup after seven days or beyond the most recent 100. Desktop chat history, local copies, service logs and exported backups have separate retention.</p>
 <p>On the computer, Bridge keeps task files, cached images, logs and chat backups in its installation folder in plain text. Strata sync keeps up to 40 rotating JSON backups. Archived pictures are eligible for cleanup after 30 days. Saved assistant sessions, active caches and logs can persist longer. To remove these copies, stop Bridge, review its installation folder and delete the relevant backups, caches, task files and logs. Protect any copies you keep.</p>
 <p>Protect exported files. Plain exports can be read by anyone with access to the file. Use encrypted backups for sensitive material and remove obsolete copies from Files, cloud storage and backups. A removed app may leave Keychain entries. Remove saved credentials before uninstalling and rotate exposed keys on the server.</p>
 <h2>Contact and changes</h2>
@@ -55,10 +55,10 @@
 </ul>
 <p>公网端点须使用 HTTPS。HTTP 本身不加密，请仅在可信网络或已确认的 Tailscale 连接内使用。App 不配置或验证 VPN。个人电脑、系统日志、Tailscale 及模型服务商的数据保存期限与处理地点由各自的运营方和配置决定。</p>
 <h2>权限与撤销</h2>
-<p>本地网络权限用于访问电脑，相机权限用于扫描配对码。你可以选择照片或文件、通过麦克风和语音识别听写、用系统身份验证开启应用锁，也可以选择任务通知或实时活动。App 只获取身份验证结果，无法读取生物识别模板。回执包含任务状态与用量等信息，锁屏上的进度可能被他人看到。系统权限可在设备「设置」中管理。</p>
+<p>本地网络权限用于访问电脑，相机权限用于扫描配对码。你可以选择照片或文件、通过麦克风和语音识别听写、用系统身份验证开启应用锁，也可以选择任务通知或实时活动。App 只获取身份验证结果，无法读取生物识别模板。回执包含任务状态与用量等信息。TapMyAI 1.2 与 Bridge 2.0.1 起，系统后台下载使用限单条任务回执的一次性凭证。系统可能自动跟随重定向，请直接填写 Bridge 地址并避免跳转。锁屏上的进度可能被他人看到。系统权限可在设备「设置」中管理。</p>
 <p>在「连接设置 → 隐私与支持」撤销授权，或在「服务器管理」移除服务器。撤销会阻止后续请求，无法收回已发送的数据或终止电脑上已开始的任务。请单独停止相关任务。如需访问、更正或删除服务商保留的数据，请联系对应的服务运营方。</p>
 <h2>保存期限与删除</h2>
-<p>本机记录保留至你移除为止。对话移入「最近删除」后，可在那里永久删除。已保存的记忆、文档、设备端对话与任务记录可分别管理。移除手机上的服务器不会自动清除电脑数据。删除同步对话前请检查同步状态。Bridge 2.0 在清理时移除超过七天或最近一百条以外的已结束任务。电脑端对话、本地副本、服务日志和导出备份各自独立保存。</p>
+<p>本机记录保留至你移除为止。对话移入「最近删除」后，可在那里永久删除。已保存的记忆、文档、设备端对话与任务记录可分别管理。移除手机上的服务器不会自动清除电脑数据。删除同步对话前请检查同步状态。Bridge 2.0.x 在清理时移除超过七天或最近一百条以外的已结束任务。电脑端对话、本地副本、服务日志和导出备份各自独立保存。</p>
 <p>在电脑上，Bridge 将任务文件、图片缓存、日志和聊天备份以明文保存在安装目录中。Strata 同步会滚动保留最多 40 份 JSON 备份，归档图片超过 30 天后可被清理。已备份的助手会话、仍在使用的缓存和日志可能保存更久。若需移除这些副本，请先停止 Bridge，再检查安装目录，删除对应的备份、缓存、任务文件和日志，并妥善保护需要保留的副本。</p>
 <p>请保护导出文件。有权访问普通明文导出文件的人可以阅读内容。敏感资料建议使用加密备份，并清理文件、云存储和系统备份中的旧副本。卸载 App 后钥匙串项目可能仍然存在，请提前移除保存的密钥。若密钥泄露，请在服务端立即更换。</p>
 <h2>联系与更新</h2>

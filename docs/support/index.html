@@ -29,7 +29,7 @@
 <p>Direct chat works without Bridge. For optional computer tasks, model controls or supported desktop sync, use the <a href="https://github.com/JimmyLu69/TapMyAIBridge/releases/latest">latest Bridge release</a> for macOS, Windows or Linux and follow the <a href="https://github.com/JimmyLu69/TapMyAIBridge#readme">setup guide</a>. Scan the one-use code only from your own computer. It expires in three minutes. Keep the computer awake while it is working.</p>
 <h2>Troubleshooting</h2>
 <ul>
-<li>For connection errors, check the URL, port, VPN, local network permission, access grant and computer firewall. If a public URL uses HTTP, switch to HTTPS. Try the server’s final URL directly, since the app rejects redirects.</li>
+<li>For connection errors, check the URL, port, VPN, local network permission, access grant and computer firewall. If a public URL uses HTTP, switch to HTTPS. Try the server’s final URL directly, since chat and control requests reject redirects. Install Bridge 2.0.1 or later for background status receipts in TapMyAI 1.2.</li>
 <li>For an authorization error, check that the key belongs to that service. With Bridge each selected service can have its own key. After restoring a backup, confirm each destination again.</li>
 <li>For empty responses, load a chat model, try a short text-only message, verify streaming support and disable buffering in your own reverse proxy. A computer task may continue during a disconnection. Reopen the task list before resubmitting.</li>
 <li>AI output can be inaccurate. Check important information and review any proposed computer action. Long-press an answer to hide it or open the report option. To stop new requests, revoke its server in Privacy &amp; Support.</li>
@@ -55,7 +55,7 @@
 <p>普通聊天可以直连。需要电脑后台任务、模型控制或受支持的桌面同步时，可下载适用于 macOS、Windows 或 Linux 的 <a href="https://github.com/JimmyLu69/TapMyAIBridge/releases/latest">新版 Bridge</a>，按<a href="https://github.com/JimmyLu69/TapMyAIBridge#readme">安装指南</a>操作。只扫自己电脑生成的一次性配对码，有效期三分钟。执行任务期间请保持电脑唤醒。</p>
 <h2>常见问题</h2>
 <ul>
-<li>连接失败时检查地址、端口、VPN、本地网络权限、发送授权和电脑防火墙。公网 HTTP 地址请改为 HTTPS。App 拒绝重定向，请直接填写最终地址。</li>
+<li>连接失败时检查地址、端口、VPN、本地网络权限、发送授权和电脑防火墙。公网 HTTP 地址请改为 HTTPS。聊天与控制请求拒绝重定向，请直接填写最终地址。TapMyAI 1.2 的后台回执需安装 Bridge 2.0.1 或更新版本。</li>
 <li>认证失败时核对密钥归属。通过 Bridge 添加的不同服务可能分别使用不同密钥。从备份恢复后，请重新确认各个接收方。</li>
 <li>回复为空时，先加载聊天模型，发送一条简短的纯文字消息。确认服务支持流式输出，自己的反向代理没有缓存事件流。断网后电脑任务可能仍在运行，请先返回任务列表检查进度，避免重复提交。</li>
 <li>AI 可能出错。请核实重要信息，审阅电脑操作后再批准。长按回复可隐藏内容或打开反馈入口。不再使用时，可在「隐私与支持」撤销服务器授权。</li>

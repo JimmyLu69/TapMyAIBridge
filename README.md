@@ -13,14 +13,14 @@ Optional, self-hosted companion for TapMyAI on iOS. Connect to Ollama, LM Studio
 ## 一键安装 · Quick install
 
 1. 在电脑启动模型服务和 [Tailscale](https://tailscale.com/download)，让手机加入同一私人网络。如使用 Strata，请开启它的 API 并设置强密钥。通过 Bridge 配对时，模型服务可以只监听本机回环地址。使用其他服务无需安装 Strata。
-2. 在**电脑**上下载对应的 v2.0.0 压缩包，解压后运行。请使用当前桌面用户，无需 sudo。可以先核对 [SHA256SUMS](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v2.0.0/SHA256SUMS) 或检查安装器源码。
+2. 在**电脑**上下载对应的 v2.0.1 压缩包，解压后运行。请使用当前桌面用户，无需 sudo。可以先核对 [SHA256SUMS](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v2.0.1/SHA256SUMS) 或检查安装器源码。
 3. 选择实际运行的服务。安装成功后，打开手机「连接设置 → 扫码配对」，核对电脑地址和服务列表，点「添加」。用「网络诊断」分别测试模型 API 和 Bridge。如果手机端还不支持配对，可按下方示例手动添加。
 
 | 系统 | 安装包 | 解压后运行 | 登录时启动 |
 | --- | --- | --- | --- |
-| Windows 10/11 | [Windows ZIP](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v2.0.0/TapMyAIBridge-windows.zip) | 双击 `Install-Windows.cmd` | 当前用户计划任务 TapMyAIBridge |
-| macOS | [macOS tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v2.0.0/TapMyAIBridge-macos.tar.gz) | 双击 `Install-macOS.command`，或在解压目录运行 `sh install.sh` | 用户 LaunchAgent |
-| Linux | [Linux tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v2.0.0/TapMyAIBridge-linux.tar.gz) | 在解压目录运行 `sh install.sh` | systemd 用户服务 |
+| Windows 10/11 | [Windows ZIP](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v2.0.1/TapMyAIBridge-windows.zip) | 双击 `Install-Windows.cmd` | 当前用户计划任务 TapMyAIBridge |
+| macOS | [macOS tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v2.0.1/TapMyAIBridge-macos.tar.gz) | 双击 `Install-macOS.command`，或在解压目录运行 `sh install.sh` | 用户 LaunchAgent |
+| Linux | [Linux tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v2.0.1/TapMyAIBridge-linux.tar.gz) | 在解压目录运行 `sh install.sh` | systemd 用户服务 |
 
 安装包是公开脚本，没有平台代码签名。支持 x64 和 ARM64，Linux 自动下载的运行时面向 glibc 系统。安装器复用可用的 Node.js 22+，找不到时从 [Node.js 官方站](https://nodejs.org/dist/v24.24.0/SHASUMS256.txt) 下载 v24.24.0，核对安装器内置的 SHA-256 后使用私有副本。无需 npm。Windows 使用系统 PowerShell 和任务计划程序，macOS 和 Linux 在缺少 Node 时需要 curl、tar 和 SHA-256 工具。
 
@@ -156,6 +156,8 @@ $env:TAPMYAI_MODEL_DOWNLOADS = 'ollama,lmstudio'
 仅接受模型标识，例如 Ollama 的 `model:tag` 或 LM Studio 的 `publisher/model`，不接受自定义下载网址、文件路径和额外参数。Bridge 每次只跟踪一个下载请求。Ollama 显示已报告分层的合计进度，LM Studio 通过[状态接口](https://lmstudio.ai/docs/developer/rest/download-status)查询进度。停止跟踪 LM Studio 不会取消实际下载，请在电脑上管理。引擎版本和权限会影响可用性。
 
 ## 后台任务回执
+
+Bridge 2.0.1 与 TapMyAI 1.2 开始，手机先在前台向同一服务申请一次性任务回执凭证。凭证限制到一条任务，需在十分钟内首次使用。系统后台下载只携带该凭证，不再携带长期 API Key。凭证无法读取任务正文、执行操作或用于其他服务。下载中断或电脑端重启后，重新打开 App 可刷新进度并重新申请。旧版客户端仍可按原协议访问。新版手机配旧版 Bridge 可在前台取回结果，后台完成提醒需先更新 Bridge。
 
 手机在「连接设置」开启任务完成通知或实时活动后，为每个进行中的后台任务下载一份状态回执。Bridge 通过现有的鉴权端口提供 `GET /bridge/tasks/<UUID>/receipt`，无需新增端口、第三方服务或推送密钥。回执在任务结束时完成下载，只含任务号、状态、生成量和耗时。最多同时等待 24 个下载。下载断线不影响电脑上的推理。
 

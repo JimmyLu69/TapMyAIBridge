@@ -5,7 +5,7 @@ import http from 'node:http';
 import { setTimeout as wait } from 'node:timers/promises';
 import os from 'node:os';
 import { isIPv4 } from 'node:net';
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { open, readdir, realpath, lstat } from 'node:fs/promises';
@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { ComputerQueue, ComputerTasks, machine } from './tasks.mjs';
 import { services, settingsForLocal, localServices, localStatus, forward } from './local.mjs';
 import { redeemPairing } from './pairing.mjs';
-const VERSION = '2.0.0';
+const VERSION = '2.0.1';
 const DIR = dirname(fileURLToPath(import.meta.url));
 process.umask(0o077);
 const CONFIG = join(DIR, 'bridge-config.json');
@@ -879,6 +879,36 @@ function send(res, status, value) {
 }
 // A single background file transfer. JSON whitespace keeps idle connections open.
 // Disconnecting the reader must never cancel or resubmit the inference.
+// iOS background downloads follow redirects automatically. Authorize one
+// read of one status-only receipt without handing the system a server key.
+const receiptTickets = new Map();
+function issueReceiptTicket(tasks, id) {
+  tasks.open();
+  const job = tasks.read(id);
+  const time = Date.now();
+  for (const [key, entry] of receiptTickets) {
+    if (entry.expires <= time) receiptTickets.delete(key);
+  }
+  if (receiptTickets.size >= 256) throw new Fail(429, 'busy', 'Too many outstanding receipts.');
+  const token = randomBytes(32).toString('base64url');
+  receiptTickets.set(token, { tasks, id:job.id, job:new WeakRef(job), expires:time + 600000 });
+  return { token };
+}
+function useReceiptTicket(req, tasks, method, path) {
+  const auth = req.headers.authorization;
+  if (!auth?.startsWith('TapMyAIReceipt ')) return null;
+  const token = auth.slice('TapMyAIReceipt '.length);
+  const entry = receiptTickets.get(token);
+  if (!entry || entry.tasks !== tasks || entry.expires <= Date.now() || method !== 'GET' ||
+      path !== '/bridge/tasks/' + entry.id + '/receipt') {
+    throw new Fail(401, 'bad-receipt', 'Request a new status ticket.');
+  }
+  // Consume before opening the stream. An interrupted download needs a new ticket.
+  receiptTickets.delete(token);
+  const job = tasks.read(entry.id);
+  if (entry.job.deref() !== job) throw new Fail(401, 'bad-receipt', 'Request a new status ticket.');
+  return receipt(job);
+}
 let watchers = 0;
 function receipt(job) {
   if (watchers >= 24) throw new Fail(429, 'busy', 'Too many status downloads.');
@@ -989,6 +1019,8 @@ async function route(req, method, path, query, key, provider) {
     if (provider && (typeof body?.model !== 'string' || !body.model.trim())) throw new Fail(400,'bad-model','Select a model first.');
     return tasks.snapshot(tasks.submit(body, provider ? provider.upstreamKey() : key, {context:context ? body : undefined}));
   }
+  const ticket = /^\/bridge\/tasks\/([0-9a-f-]{36})\/receipt-ticket$/i.exec(path);
+  if (method === 'POST' && ticket) return issueReceiptTicket(tasks, ticket[1]);
   const task = /^\/bridge\/tasks\/([0-9a-f-]{36})(\/cancel|\/receipt)?$/i.exec(path);
   if (task) {
     tasks.open();
@@ -1088,8 +1120,10 @@ const server = http.createServer(async (req, res) => {
     const match = /^\/local\/([a-z]+)(\/.*)$/.exec(path);
     const provider = match && local.get(match[1]);
     if (match ? !provider : !strataEnabled) throw new Fail(404,'not-found','Service not enabled.');
-    const key = await requireKey(req, provider);
     const endpoint = provider ? match[2] : path;
+    const watch = useReceiptTicket(req, provider?.tasks ?? strataTasks, method, endpoint);
+    if (watch) return await watch.run(req, res);
+    const key = await requireKey(req, provider);
     // Paired Strata phones need only the Bridge port, even with a loopback-only API.
     if (!provider && endpoint.startsWith('/v1/')) {
       return await forward({name:'strata',host:apiHost,port:strataTasks.apiPort,upstreamKey:() => key},req,res,endpoint,readBody,Fail);

@@ -325,7 +325,7 @@ export class ComputerTasks {
   }
 
   snapshot(job) {
-    return { ...job, position:this.scheduler.position(this,job.id), receipt:true };
+    return { ...job, position:this.scheduler.position(this,job.id), receipt:true, receiptTicket:true };
   }
 
   async execute({job, prompt, request, steps}) {
