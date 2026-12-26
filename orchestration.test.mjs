@@ -46,7 +46,23 @@ test('workflow only forwards completed answer text', () => {
 });
 
 test('isolated pair, shared queue, context, service permits, multi-engine report and cancellation', async t => {
-  const dir = temporary(t);
+  // Windows keeps a child's current directory locked until the process exits.
+  // Node runs after hooks in registration order. Stop the child before removing it.
+  const dir = mkdtempSync(join(tmpdir(),'tapmyai-queue-'));
+  const servers = [];
+  let child;
+  t.after(async () => {
+    try {
+      if (child && child.exitCode === null && !child.signalCode) {
+        const done = once(child,'exit',{signal:AbortSignal.timeout(10000)});
+        child.kill();
+        await done;
+      }
+    } finally {
+      for (const server of servers) { server.close(); server.closeAllConnections(); }
+      rmSync(dir,{recursive:true,force:true,maxRetries:5});
+    }
+  });
   const names = ['ollama','lmstudio','strata'];
   const config = { STRATA_BRIDGE_HOST:'127.0.0.1',STRATA_API_HOST:'127.0.0.1',STRATA_HOME:dir,
     STRATA_LIBRARY_DIR:'',TAPMYAI_SERVICES:names.join(',') };
@@ -55,15 +71,6 @@ test('isolated pair, shared queue, context, service permits, multi-engine report
   writeFileSync(join(dir,'data','state.json'),JSON.stringify({serving:{apiKey:keys.strata}}));
   for (const name of ['bridge','tasks','local','pairing','downloads']) copyFileSync(new URL(name+'.mjs',import.meta.url),join(dir,name+'.mjs'));
   const calls = [];
-  const servers = [];
-  let child;
-  t.after(async () => {
-    if (child && child.exitCode === null && !child.signalCode) {
-      const done = once(child,'exit');
-      child.kill(); await done;
-    }
-    for (const server of servers) { server.closeAllConnections(); server.close(); }
-  });
   for (const name of names) {
     const upstream = name === 'strata' ? keys.strata : 'private-'+name;
     if (name !== 'strata') {
@@ -104,10 +111,11 @@ test('isolated pair, shared queue, context, service permits, multi-engine report
   const port = http.createServer().listen(0,'127.0.0.1');
   await once(port,'listening');
   config.STRATA_BRIDGE_PORT = String(port.address().port);
-  port.close();
+  await new Promise(resolve => port.close(resolve));
   const base = 'http://127.0.0.1:'+config.STRATA_BRIDGE_PORT;
   child = spawn(process.execPath,['bridge.mjs'],{cwd:dir,env:{...process.env,...config},stdio:'inherit'});
   const call = (name,endpoint,body,extra={}) => fetch(base+(name && name!=='strata'?'/local/'+name:'')+endpoint,{
+    signal:AbortSignal.timeout(15000),
     headers:{...(name ? {Authorization:'Bearer '+keys[name]} : {}),...extra}, method:body?'POST':'GET', body:body && JSON.stringify(body)
   });
   for (let i=0;i<100;i++) {
