@@ -38,11 +38,23 @@ test('GPU counters, unavailable readings and interrupted SSE', async () => {
 test('isolated bridge: auth, disconnect, deduplication, restart, queue, cancellation and cleanup', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'strata-fixture-'));
   let requests = 0, worker, chatList = {chats:[]};
+  let rev = 5, editWhileChecking = false, removed = 0;
   const local = http.createServer(async (req,res) => {
     let raw = '';
     for await (const part of req) raw += part;
     if (req.url === '/api/workspaces') return res.end(JSON.stringify({workspaces:[]}));
     if (req.url === '/api/chats') return res.end(JSON.stringify(chatList));
+    if (req.url === '/api/chat/active') {
+      if (editWhileChecking) rev++;
+      return res.end('{}');
+    }
+    if (req.url === '/api/chats/s_fixture') {
+      if (req.method === 'GET') return res.end(JSON.stringify({rev,session:{id:'s_fixture',messages:[]}}));
+      assert.equal(req.method,'DELETE');
+      assert.equal(req.headers['x-strata-base-rev'],String(rev));
+      removed++;
+      return res.end('{"removed":true}');
+    }
     assert.equal(req.headers.authorization, 'Bearer fixture');
     assert.equal(req.url, '/v1/chat/completions');
     requests++;
@@ -87,7 +99,7 @@ test('isolated bridge: auth, disconnect, deduplication, restart, queue, cancella
   linkSync(join(dir, 'private.txt'), join(library, 'linked.txt'));
   if (process.platform !== 'win32') symlinkSync(join(dir, 'private.txt'), join(library, 'symlink.txt'));
   writeFileSync(join(dir, 'data', 'state.json'), JSON.stringify({ serving:{ apiKey:'fixture' } }));
-  for (const file of ['bridge.mjs','tasks.mjs']) copyFileSync(new URL(file,import.meta.url), join(dir,file));
+  for (const file of ['bridge.mjs','tasks.mjs','local.mjs']) copyFileSync(new URL(file,import.meta.url), join(dir,file));
   const path = 'http://127.0.0.1:' + port + '/bridge/';
   async function call(suffix, method = 'GET', body) {
     const res = await fetch(path + suffix, { method, body: body && JSON.stringify(body),
@@ -111,6 +123,16 @@ test('isolated bridge: auth, disconnect, deduplication, restart, queue, cancella
   const wrong = await fetch(path+'chats/s_fixture',{method:'DELETE',headers:{...auth,'X-TapMyAI-Instance':'different'}});
   assert.equal(wrong.status,409);
   assert.equal((await wrong.json()).code,'wrong-computer');
+  const removeChat = async revision => fetch(path+'chats/s_fixture',{method:'DELETE',headers:{
+    ...auth,'X-TapMyAI-Instance':instanceID,...(revision==null?{}:{'X-TapMyAI-Chat-Revision':String(revision)})}});
+  assert.equal((await removeChat()).status,428);
+  assert.equal((await removeChat(2)).status,409);
+  editWhileChecking = true;
+  assert.equal((await removeChat(5)).status,409);
+  assert.equal(removed,0);
+  editWhileChecking = false;
+  assert.equal((await removeChat(6)).status,200);
+  assert.equal(removed,1);
   for (chatList of [{}, {chats:null}, {chats:[{id:'s_a'}]}]) {
     const invalid = await fetch(path+'chats',{headers:auth});
     assert.equal(invalid.status,502);

@@ -7,6 +7,9 @@ import { dirname, join, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 
+import { createInterface } from 'node:readline/promises';
+import { services, defaults, settingsForLocal, phoneKey } from './local.mjs';
+
 const here = dirname(fileURLToPath(import.meta.url));
 const me = process.platform;
 const home = homedir();
@@ -82,7 +85,7 @@ export function configuration(env, old, host, userHome) {
     config.STRATA_LIBRARY_DIR = library;
     config.STRATA_LIBRARY_RECURSIVE = (env.STRATA_LIBRARY_RECURSIVE ?? old.STRATA_LIBRARY_RECURSIVE) === '1' ? '1' : '0';
   }
-  return config;
+  return Object.assign(config, settingsForLocal(env,old,config,userHome));
 }
 
 function command(file, args, env = {}) {
@@ -195,21 +198,60 @@ function listening(host, port) {
 export async function health(config) {
   const base = 'http://' + config.STRATA_BRIDGE_HOST + ':' + config.STRATA_BRIDGE_PORT;
   // Probe without an API key. Never hand a credential to an unknown listener.
-  const response = await fetch(base+'/bridge/health',{redirect:'error',signal:AbortSignal.timeout(2500)});
-  const result = await response.json();
-  if (response.status !== 401 || result.code !== 'bad-key') throw new Error('Unexpected reply: ' + response.status + '. Check Strata and its API key.');
+  for (const name of services(config.TAPMYAI_SERVICES)) {
+    const url = base + (name === 'strata' ? '' : '/local/' + name);
+    const response = await fetch(url+'/bridge/health',{redirect:'error',signal:AbortSignal.timeout(2500)});
+    const result = await response.json();
+    if (response.status !== 401 || result.code !== (name === 'strata' ? 'bad-key' : 'bad-local-key')) {
+      throw new Error('Unexpected reply for ' + name + ': ' + response.status + '. Check the Bridge configuration.');
+    }
+  }
   return base;
 }
 
 function show(config) {
   console.log('Bridge: http://' + config.STRATA_BRIDGE_HOST + ':' + config.STRATA_BRIDGE_PORT);
-  console.log('App Base URL: http://' + config.STRATA_BRIDGE_HOST + ':' + config.STRATA_API_PORT + '/v1');
-  console.log('In TapMyAI, use the Strata API key and run Network Diagnostics.');
+  for (const name of services(config.TAPMYAI_SERVICES)) {
+    if (name === 'strata') {
+      console.log('Strata Base URL: http://' + config.STRATA_BRIDGE_HOST + ':' + config.STRATA_API_PORT + '/v1');
+      console.log('Use the Strata API key.');
+    } else {
+      console.log(name + ' Base URL: http://' + config.STRATA_BRIDGE_HOST + ':' + config.STRATA_BRIDGE_PORT + '/local/' + name + '/v1');
+      console.log('Private phone API Key file: ' + join(dir,name+'.key'));
+    }
+  }
 }
 
-const source = ['bridge.mjs','tasks.mjs','setup.mjs','LICENSE'];
+const source = ['bridge.mjs','tasks.mjs','local.mjs','setup.mjs','LICENSE'];
+
+// On an interactive install offer local services even when Strata is absent.
+// Explicit TAPMYAI_SERVICES replaces the selection. Adding by menu keeps installed services.
+async function selectServices(env, old, installed) {
+  if (env.TAPMYAI_SERVICES || !process.stdin.isTTY || !process.stdout.isTTY) return;
+  const choices = ['strata', ...Object.keys(defaults)];
+  const previous = installed ? services(old.TAPMYAI_SERVICES) : [];
+  const rl = createInterface({input:process.stdin,output:process.stdout});
+  try {
+    console.log('TapMyAI | Select local servers. Existing: ' + (previous.join(', ') || 'none'));
+    choices.forEach((n,i) => console.log('  ' + (i+1) + '. ' + n + (defaults[n] ? '  127.0.0.1:' + defaults[n] : '')));
+    const selected = (await rl.question('Add numbers separated by commas (Enter: keep current or Strata): ')).trim();
+    if (!selected) return;
+    const names = selected.split(',').map(x => choices[Number(x.trim()) - 1]);
+    if (names.includes(undefined)) throw new Error('Invalid selection.');
+    env.TAPMYAI_SERVICES = services([...previous,...names].join(',')).join(',');
+    for (const name of new Set(names)) {
+      if (name === 'strata') continue;
+      const key = 'TAPMYAI_' + name.toUpperCase() + '_PORT';
+      const port = (await rl.question(name + ' port [' + (env[key] || old[key] || defaults[name]) + ']: ')).trim();
+      if (port) env[key] = port;
+    }
+  } finally { rl.close(); }
+}
 async function main() {
-  const [action = 'install', runtime] = process.argv.slice(2);
+  const [requested = 'install', runtime] = process.argv.slice(2);
+  const add = requested.startsWith('install-') ? requested.slice(8) : undefined;
+  if (add !== undefined && add !== 'strata' && !Object.hasOwn(defaults, add)) throw new Error('Unknown local service.');
+  const action = add ? 'install' : requested;
   if (!['install','uninstall','status','check','help'].includes(action)) throw new Error('Use install, status, check, uninstall or help.');
   if (action === 'help') { console.log('TapMyAI Bridge | install | check | status | uninstall'); return; }
   if (!['darwin','linux','win32'].includes(me)) throw new Error('Unsupported platform.');
@@ -236,21 +278,34 @@ async function main() {
     show(old);
     return;
   }
-  const env = process.env;
+  const env = {...process.env};
+  if (add) {
+    const previous = installed ? services(old.TAPMYAI_SERVICES) : [];
+    env.TAPMYAI_SERVICES = [...new Set([...previous,add])].join(',');
+  } else if (action === 'install') await selectServices(env,old,installed);
   const host = pickAddress(env.STRATA_BRIDGE_HOST, env.STRATA_BRIDGE_HOST ? '' : tailscaleIP(), networkInterfaces());
   const config = configuration(env, old, host, home);
-  let configured = false;
-  try {
-    const state = JSON.parse(readFileSync(join(config.STRATA_HOME,'data','state.json'),'utf8'));
-    configured = typeof state.serving?.apiKey === 'string' && !!state.serving.apiKey.trim();
-  } catch { /* fail without echoing settings */ }
-  if (!configured) throw new Error('Start Strata, create an API key and check STRATA_HOME (expected data/state.json).');
-  if (!env.STRATA_API_HOST && !old.STRATA_API_HOST && host !== '127.0.0.1' &&
-      !await listening('127.0.0.1',config.STRATA_API_PORT) && await listening(host,config.STRATA_API_PORT)) {
-    config.STRATA_API_HOST = host;
+  const names = services(config.TAPMYAI_SERVICES);
+  for (const name of names) {
+    if (name === 'strata') continue;
+    const port = config['TAPMYAI_' + name.toUpperCase() + '_PORT'];
+    if (!await listening('127.0.0.1',port)) console.warn(name + ' is not listening on 127.0.0.1:' + port + ' yet.');
+    if (existsSync(join(dir,name+'.key'))) phoneKey(dir,name);
   }
-  if (!await listening(host,config.STRATA_API_PORT)) {
-    console.warn('Strata API is not reachable at this address yet. Enable API sharing on the Tailscale address in Strata.');
+  if (names.includes('strata')) {
+    let configured = false;
+    try {
+      const state = JSON.parse(readFileSync(join(config.STRATA_HOME,'data','state.json'),'utf8'));
+      configured = typeof state.serving?.apiKey === 'string' && !!state.serving.apiKey.trim();
+    } catch { /* fail without echoing settings */ }
+    if (!configured) throw new Error('Start Strata, create an API key and check STRATA_HOME (expected data/state.json).');
+    if (!env.STRATA_API_HOST && !old.STRATA_API_HOST && host !== '127.0.0.1' &&
+        !await listening('127.0.0.1',config.STRATA_API_PORT) && await listening(host,config.STRATA_API_PORT)) {
+      config.STRATA_API_HOST = host;
+    }
+    if (!await listening(host,config.STRATA_API_PORT)) {
+      console.warn('Strata API is not reachable at this address yet. Enable API sharing on the Tailscale address in Strata.');
+    }
   }
   if (action === 'check') { show(config); return; }
   if (process.getuid?.() === 0) throw new Error('Run as your desktop user, without sudo.');
@@ -266,6 +321,7 @@ async function main() {
   if (await listening(host,config.STRATA_BRIDGE_PORT)) throw new Error('Port already in use. Stop the previous Bridge first.');
   mkdirSync(dir,{recursive:true,mode:0o700});
   write(managed,marker);
+  for (const name of names) if (name !== 'strata') phoneKey(dir,name,true);
   if (runtime === '--private-node' && process.execPath !== node) write(node,readFileSync(process.execPath),0o700);
   for (const name of source) write(join(dir,name),readFileSync(join(here,name)));
   write(configFile,JSON.stringify(config,null,2)+'\n');

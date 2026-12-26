@@ -1,6 +1,6 @@
-// TapMyAI Bridge connects the iOS app to Strata over Tailscale.
+// TapMyAI Bridge connects the iOS app to local model servers over Tailscale.
 // Keep the original stratachat wire keys and history names for existing desktop sessions.
-// The API key is Strata's own: it is read from Strata's state file on every request, compared in constant time, never logged.
+// Strata uses its own key. Other providers use separate Bridge credentials.
 import http from 'node:http';
 import os from 'node:os';
 import { isIPv4 } from 'node:net';
@@ -11,12 +11,13 @@ import { open, readdir, realpath, lstat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 import { ComputerTasks, machine } from './tasks.mjs';
-const VERSION = '1.7.1';
+import { services, settingsForLocal, localServices, localStatus, forward } from './local.mjs';
+const VERSION = '1.8.0';
 const DIR = dirname(fileURLToPath(import.meta.url));
 process.umask(0o077);
 const CONFIG = join(DIR, 'bridge-config.json');
-if (existsSync(CONFIG)) {
-  const config = JSON.parse(readFileSync(CONFIG, 'utf8'));
+const config = existsSync(CONFIG) ? JSON.parse(readFileSync(CONFIG, 'utf8')) : {};
+{
   for (const name of ['STRATA_BRIDGE_HOST','STRATA_BRIDGE_PORT','STRATA_API_HOST','STRATA_API_PORT',
                       'STRATA_HOME','STRATA_PORT','STRATA_LIBRARY_DIR','STRATA_LIBRARY_RECURSIVE']) {
     if (typeof config[name] === 'string') process.env[name] ??= config[name];
@@ -60,7 +61,10 @@ const apiHost = process.env.STRATA_API_HOST || '127.0.0.1';
 if (apiHost !== '127.0.0.1' && (apiHost !== HOST || !isIPv4(apiHost))) {
   throw new Error('STRATA_API_HOST must be 127.0.0.1 or the local Bridge IPv4 address.');
 }
-const tasks = new ComputerTasks(join(DIR, 'task-results'), port('STRATA_API_PORT', 47832), Fail, apiHost);
+const settings = settingsForLocal(process.env, config, {STRATA_BRIDGE_PORT:PORT, STRATA_PORT:STRATA.port, STRATA_API_PORT:port('STRATA_API_PORT',47832)}, os.homedir());
+const local = localServices(settings,DIR,Fail);
+const strataEnabled = services(settings.TAPMYAI_SERVICES).includes('strata');
+const strataTasks = new ComputerTasks(join(DIR, 'task-results'), port('STRATA_API_PORT', 47832), Fail, apiHost);
 let switching = false;
 
 // ---- API key ---------------------------------------------------------------
@@ -71,9 +75,9 @@ function strataKey() {
 }
 const digest = text => createHash('sha256').update(String(text)).digest();
 const same = (given, key) => timingSafeEqual(digest(typeof given === 'string' ? given : ''), digest(key));
-async function requireKey(req) {
-  let key;
-  for (let i = 0; ; i++) {
+async function requireKey(req, provider) {
+  let key = provider?.key;
+  if (!provider) for (let i = 0; ; i++) {
     try { key = strataKey(); break; }
     catch { if (i >= 3) throw new Fail(503, 'key-unreadable', 'Strata settings could not be read.'); await new Promise(r => setTimeout(r, 60)); }
   }
@@ -81,8 +85,8 @@ async function requireKey(req) {
   const h = req.headers.authorization;
   const bearer = typeof h === 'string' && /^Bearer /i.test(h) ? h.slice(7).trim() : '';
   const a = same(bearer, key), b = same(req.headers['x-api-key'], key);
-  if (!(a || b)) throw new Fail(401, 'bad-key', 'Invalid API key');
-  return key;
+  if (!(a || b)) throw new Fail(401, provider ? 'bad-local-key' : 'bad-key', 'Invalid API key');
+  return provider ? undefined : key;
 }
 
 // Bind chat sync to this installation and Strata data directory. Never expose its path.
@@ -96,7 +100,7 @@ function installationID() {
   if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error('Invalid .sync-id. Restore the original file.');
   return createHash('sha256').update(id).update('\0').update(DATA).digest('hex');
 }
-const instanceID = installationID();
+const instanceID = strataEnabled ? installationID() : null;
 
 // ---- Strata's local API ----------------------------------------------------
 function strata(method, path, { body, headers = {}, timeout = 30000 } = {}) {
@@ -394,7 +398,7 @@ async function listChats() {
     chats.push({ id: c.id, rev: c.rev, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt, messageCount: known.count, folderId: folderIdOf(list, known.workspace), ...(known.preferences ? { preferences: known.preferences } : {}) });
   }
   // Chats Strata can see but not read. The phone must not take these for deleted ones.
-  return { computer: os.hostname(), instanceID, folders: folderView(list), chats, unreadable: [...unreadable] };
+  return { computer: os.hostname(), instanceID, revisionDeletes:true, folders: folderView(list), chats, unreadable: [...unreadable] };
 }
 async function refuseBusyChat(id, session) {
   const a = await strata('GET', '/api/chat/active');
@@ -492,13 +496,25 @@ function writeChat(id, body, { mustCreate = false } = {}) {
     }
   });
 }
-function deleteChat(id) {
+function deleteChat(id, req) {
+  const raw = req.headers['x-tapmyai-chat-revision'];
+  if (req.headers['x-tapmyai-instance'] !== instanceID || typeof raw !== 'string' ||
+      !/^(0|[1-9]\d*)$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+    throw new Fail(428,'revision-required','Update the app and review this chat before deleting.');
+  }
+  const check = envelope => {
+    if (envelope?.rev !== Number(raw) || envelope?.session?.id !== id) {
+      throw new Fail(409,'chat-changed','Chat changed. Review the new version before deleting.');
+    }
+  };
   return serial(id, async () => {
     const envelope = await readChatOrNull(id);
     if (!envelope) return { id, removed: false };
+    check(envelope);
     await refuseBusyChat(id, envelope.session);
     backup(envelope);
-    const r = await strata('DELETE', chatPath(id));
+    check(await readChatOrNull(id));
+    const r = await strata('DELETE', chatPath(id), {headers:{'x-strata-base-rev':raw}});
     counts.delete(id);
     await dropPictures(id).catch(() => {});
     log('deleted chat ' + id);
@@ -763,16 +779,16 @@ class Picture { constructor(file) { Object.assign(this, file); } }
 
 // Only the explicitly exported directory. Subdirectories require a second opt-in.
 const exportTypes = /\.(pdf|md|markdown|txt|docx|swift|py|js|ts|mjs|jsx|tsx|java|c|cpp|h|go|rs|kt|sql|css|html|jpe?g|png|heic|webp)$/i;
-async function* publishedFiles(base, sub = '', depth = 0) {
+async function* publishedFiles(base, recursive, sub = '', depth = 0) {
   const folder = join(base, sub);
   if (await realpath(folder) !== folder) return;
   for (const entry of await readdir(folder, { withFileTypes: true })) {
     if (/^[.~]/.test(entry.name) || /[\\/:\x00-\x1f]/.test(entry.name)) continue;
     const name = sub ? sub + '/' + entry.name : entry.name;
     const path = join(base, name);
-    if (entry.isDirectory() && process.env.STRATA_LIBRARY_RECURSIVE === '1' && depth < 8) {
+    if (entry.isDirectory() && recursive && depth < 8) {
       const dir = await lstat(path);
-      if (dir.isDirectory() && !dir.isSymbolicLink()) yield* publishedFiles(base, name, depth + 1);
+      if (dir.isDirectory() && !dir.isSymbolicLink()) yield* publishedFiles(base, recursive, name, depth + 1);
     } else if (entry.isFile() && exportTypes.test(name)) {
       yield { path, name };
     }
@@ -780,8 +796,9 @@ async function* publishedFiles(base, sub = '', depth = 0) {
 }
 // Ephemeral lookup for downloads following a listing. The stat and path are rechecked on every read.
 let publishedByID = new Map();
-async function libraryFiles(wanted) {
-  const dir = process.env.STRATA_LIBRARY_DIR;
+async function libraryFiles(wanted, provider) {
+  const dir = provider ? provider.folder : process.env.STRATA_LIBRARY_DIR;
+  const recursive = !provider && process.env.STRATA_LIBRARY_RECURSIVE === '1';
   const missing = () => new Fail(404, 'no-file', 'Document unavailable. Refresh the list.');
   if (!dir) {
     if (wanted) throw missing();
@@ -794,8 +811,8 @@ async function libraryFiles(wanted) {
   const source = createHash('sha256').update(root).digest('hex');
   const next = new Map();
   const known = wanted && publishedByID.get(wanted);
-  const candidates = known?.source === source && (process.env.STRATA_LIBRARY_RECURSIVE === '1' || !known.name.includes('/'))
-    ? [known] : publishedFiles(root);
+  const candidates = known?.source === source && (recursive || !known.name.includes('/'))
+    ? [known] : publishedFiles(root, recursive);
   for await (const { path, name } of candidates) {
     const stat = await lstat(path).catch(e => { if (e.code !== 'ENOENT') throw e; });
     if (!stat?.isFile() || stat.nlink !== 1 || !stat.size || stat.size > 20 * 1024 * 1024) continue;
@@ -872,10 +889,11 @@ function receipt(job) {
   });
 }
 
-async function route(req, method, path, query, key) {
-  if (method === 'GET' && path === '/bridge/library') return libraryFiles();
+async function route(req, method, path, query, key, provider) {
+  const tasks = provider?.tasks ?? strataTasks;
+  if (method === 'GET' && path === '/bridge/library') return libraryFiles(undefined, provider);
   const doc = /^\/bridge\/library\/([a-f0-9]{64})$/.exec(path);
-  if (method === 'GET' && doc) return libraryFiles(doc[1]);
+  if (method === 'GET' && doc) return libraryFiles(doc[1], provider);
   if (path === '/bridge/machine' && method === 'GET') {
     tasks.open();
     const active = [...tasks.jobs.values()].filter(j => ['queued','running'].includes(j.state));
@@ -884,8 +902,9 @@ async function route(req, method, path, query, key) {
   if (path === '/bridge/tasks' && method === 'POST') {
     tasks.open();
     const body = await readBody(req);
-    if (switching && !tasks.jobs.has(body?.id)) throw new Fail(409, 'operation-running', 'Model switch in progress.');
-    return { ...tasks.submit(body, key), receipt: true };
+    if ((provider ? provider.switching : switching) && !tasks.jobs.has(body?.id)) throw new Fail(409, 'operation-running', 'Model switch in progress.');
+    if (provider && (typeof body?.model !== 'string' || !body.model.trim())) throw new Fail(400,'bad-model','Select a model first.');
+    return { ...tasks.submit(body, provider ? provider.upstreamKey() : key), receipt: true };
   }
   const task = /^\/bridge\/tasks\/([0-9a-f-]{36})(\/cancel|\/receipt)?$/i.exec(path);
   if (task) {
@@ -896,6 +915,13 @@ async function route(req, method, path, query, key) {
     if (method === 'DELETE' && !task[2]) return tasks.remove(task[1]);
   }
   if (method === 'GET' && path === '/bridge/health') return { ok: true, version: VERSION };
+  // No desktop chat, agent or Strata control routes for local model keys.
+  if (provider) {
+    if (method === 'GET' && path === '/bridge/status') {
+      return { ok:true, version:VERSION, provider:provider.name, modelReachable:await localStatus(provider) };
+    }
+    throw new Fail(404,'not-found','Unsupported route.');
+  }
   if (method === 'GET' && path === '/bridge/status') {
     try { const n = await native(); return { ok: true, version: VERSION, apiKeyConfigured: true, strataReachable: true, ...modelsView12(n) }; }
     catch (e) { if (e.code === 'strata-offline') return { ok: true, version: VERSION, apiKeyConfigured: true, strataReachable: false }; throw e; }
@@ -952,7 +978,7 @@ async function route(req, method, path, query, key) {
     if (!CHAT_ID.test(id) || RESERVED.has(id.toLowerCase())) throw new Fail(400, 'bad-id', 'That is not a chat id.');
     if (method === 'GET') return chatView(await readChat(id));
     if (method === 'PUT' || method === 'PATCH') return writeChat(id, await readBody(req));
-    if (method === 'DELETE') return deleteChat(id);
+    if (method === 'DELETE') return deleteChat(id, req);
   }
   throw new Fail(404, 'not-found', 'Not found.');
 }
@@ -960,12 +986,17 @@ const server = http.createServer(async (req, res) => {
   const method = req.method ?? 'GET', path = String(req.url ?? '/').split('?')[0];
   try {
     if (req.headers.origin !== undefined) throw new Fail(403, 'browser', 'Web pages may not use this bridge.');
-    const key = await requireKey(req);
+    const match = /^\/local\/([a-z]+)(\/.*)$/.exec(path);
+    const provider = match && local.get(match[1]);
+    if (match ? !provider : !strataEnabled) throw new Fail(404,'not-found','Service not enabled.');
+    const key = await requireKey(req, provider);
+    const endpoint = provider ? match[2] : path;
+    if (provider && !endpoint.startsWith('/bridge/')) return await forward(provider,req,res,endpoint,readBody,Fail);
     const expected = req.headers['x-tapmyai-instance'];
     if (expected !== undefined && expected !== instanceID) {
       throw new Fail(409, 'wrong-computer', 'Bridge identity changed. Add a separate server.');
     }
-    const result = await route(req, method, path, new URL(String(req.url ?? '/'), 'http://bridge').searchParams, key);
+    const result = await route(req, method, endpoint, new URL(String(req.url ?? '/'), 'http://bridge').searchParams, key, provider);
     if (result instanceof Stream) return await result.run(req, res);
     send(res, 200, result);
   } catch (e) {
@@ -1016,10 +1047,12 @@ setInterval(async () => {
   if (misses >= 4) stop('unreachable', 'restarting');
   if (misses >= 2 && server.listening) { drop(); setTimeout(listen, 500); }
 }, 15000);
-setInterval(() => { if (server.listening) keepUploads(); }, 2000);
-setInterval(() => { if (server.listening) tidyPictures().catch(() => {}); }, 3600_000);
+setInterval(() => { if (strataEnabled && server.listening) keepUploads(); }, 2000);
+setInterval(() => { if (strataEnabled && server.listening) tidyPictures().catch(() => {}); }, 3600_000);
 function cleanTasks() {
-  try {
+  const queues = [...local.values()].map(p => p.tasks);
+  if (strataEnabled) queues.push(strataTasks);
+  for (const tasks of queues) try {
     if (tasks.started) tasks.prune();
     else if (existsSync(tasks.directory)) tasks.open();
   } catch { log('Could not clean up task results.'); }

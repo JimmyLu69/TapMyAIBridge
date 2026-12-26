@@ -166,7 +166,7 @@ export class ComputerTasks {
       this.persist(job);
       const response = await fetch('http://' + this.apiHost + ':' + this.apiPort + '/v1/chat/completions', {
         method: 'POST', signal: abort.signal, redirect: 'error',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key, Accept: 'text/event-stream' },
+        headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}), Accept: 'text/event-stream' },
         body: JSON.stringify({ model: job.model || undefined, messages: [{ role: 'user', content: prompt }],
                               stream: true, stream_options: { include_usage: true } })
       });

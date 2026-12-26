@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --test setup.test.mjs tasks.test.mjs
+      - run: node --test setup.test.mjs tasks.test.mjs local.test.mjs
       - if: runner.os == 'Windows'
         run: .\Install-Windows.cmd help
       - if: runner.os != 'Windows'

@@ -3,7 +3,7 @@ set -eu
 umask 077
 cd "$(dirname "$0")"
 action=${1:-install}
-case "$action" in install|check|status|uninstall|help) ;; *) echo 'Use install, check, status, uninstall or help.' >&2; exit 2;; esac
+case "$action" in install|install-*|check|status|uninstall|help) ;; *) echo 'Use install, check, status, uninstall or help.' >&2; exit 2;; esac
 for node in "$HOME/.tapmyai-bridge/node" "$HOME/.stratachat-bridge/node" /Applications/Strata.app/Contents/Resources/node/bin/node /Applications/Strata.app/Contents/Resources/node/node "$(command -v node || true)"; do
   if [ -x "$node" ] && "$node" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)' 2>/dev/null; then
     exec "$node" ./setup.mjs "$action"

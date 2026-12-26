@@ -4,33 +4,76 @@
 
 [![Desktop compatibility](https://github.com/JimmyLu69/TapMyAIBridge/actions/workflows/test.yml/badge.svg)](https://github.com/JimmyLu69/TapMyAIBridge/actions/workflows/test.yml) · [MIT](LICENSE) · [Releases](https://github.com/JimmyLu69/TapMyAIBridge/releases)
 
-Optional, self-hosted companion for TapMyAI on iOS. It connects to a running [Strata desktop](https://github.com/Niko1221/Strata) instance over your private Tailscale network. This is an independent project. The iOS app, Strata itself and user data are not part of this repository.
+Optional, self-hosted companion for TapMyAI on iOS. Connect to Ollama, LM Studio, llama.cpp, vLLM, MLX LM and other local servers over Tailscale. [Strata desktop](https://github.com/Niko1221/Strata) is optional. This is an independent project. The iOS app, Strata itself and user data are not part of this repository.
 
 普通聊天只需模型 API。Bridge 可以让手机同步电脑对话、加载和卸载模型、查看电脑状态、使用桌面助手及工具审批、运行后台任务、导入指定资料目录。电脑需保持开机并登录。
 
 ## 一键安装 · Quick install
 
-1. 在同一台电脑上打开 Strata 和 [Tailscale](https://tailscale.com/download)，让手机加入同一个私人网络。在 Strata 开启 API，设置独立的强密钥，确保手机能通过电脑的 Tailscale 地址访问模型 API。
-2. 在**电脑**上下载对应的 v1.7.1 压缩包，解压后运行。请使用当前桌面用户，无需 sudo。可以先核对 [SHA256SUMS](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.7.1/SHA256SUMS) 或检查安装器源码。
-3. 将安装器显示的 Base URL 和 Strata 的 API Key 填入 iOS 的「连接设置」，控制地址默认留空。在「网络诊断」检查 API 和 Bridge。连接失败时先确认两端 Tailscale 在线、API 端口正确、Strata 正在运行。
+1. 在电脑启动模型服务和 [Tailscale](https://tailscale.com/download)，让手机加入同一私人网络。如使用 Strata，需额外开启它的 API，设置强密钥并允许 Tailscale 访问。使用其他服务无需安装 Strata。
+2. 在**电脑**上下载对应的 v1.8.0 压缩包，解压后运行。请使用当前桌面用户，无需 sudo。可以先核对 [SHA256SUMS](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.8.0/SHA256SUMS) 或检查安装器源码。
+3. 选择服务后，将安装器显示的 Base URL 和对应密钥填入手机的「服务器管理」。Strata 使用其自身的 API Key。其他服务使用安装器生成的专属密钥，详见下表。用「网络诊断」分别测试模型 API 和 Bridge。
 
 | 系统 | 安装包 | 解压后运行 | 登录时启动 |
 | --- | --- | --- | --- |
-| Windows 10/11 | [Windows ZIP](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.7.1/TapMyAIBridge-windows.zip) | 双击 `Install-Windows.cmd` | 当前用户计划任务 TapMyAIBridge |
-| macOS | [macOS tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.7.1/TapMyAIBridge-macos.tar.gz) | 双击 `Install-macOS.command`，或在解压目录运行 `sh install.sh` | 用户 LaunchAgent |
-| Linux | [Linux tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.7.1/TapMyAIBridge-linux.tar.gz) | 在解压目录运行 `sh install.sh` | systemd 用户服务 |
+| Windows 10/11 | [Windows ZIP](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.8.0/TapMyAIBridge-windows.zip) | 双击 `Install-Windows.cmd` | 当前用户计划任务 TapMyAIBridge |
+| macOS | [macOS tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.8.0/TapMyAIBridge-macos.tar.gz) | 双击 `Install-macOS.command`，或在解压目录运行 `sh install.sh` | 用户 LaunchAgent |
+| Linux | [Linux tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.8.0/TapMyAIBridge-linux.tar.gz) | 在解压目录运行 `sh install.sh` | systemd 用户服务 |
 
 安装包是公开脚本，没有平台代码签名。支持 x64 和 ARM64，Linux 自动下载的运行时面向 glibc 系统。安装器复用可用的 Node.js 22+，找不到时从 [Node.js 官方站](https://nodejs.org/dist/v24.24.0/SHASUMS256.txt) 下载 v24.24.0，核对安装器内置的 SHA-256 后使用私有副本。无需 npm。Windows 使用系统 PowerShell 和任务计划程序，macOS 和 Linux 在缺少 Node 时需要 curl、tar 和 SHA-256 工具。
 
-安装器只读 Strata 配置以检查是否已设置密钥，不复制密钥。默认在 Windows 的 `%LOCALAPPDATA%\TapMyAIBridge` 或 macOS / Linux 的 `~/.tapmyai-bridge` 保存程序、配置和本地数据。自动识别优先使用 Tailscale CLI，也可指定环境变量。不会自动更改防火墙或打开公网端口。
+选择 Strata 时，安装器只读其配置以检查密钥，不复制 Strata 密钥。默认在 Windows 的 `%LOCALAPPDATA%\TapMyAIBridge` 或 macOS / Linux 的 `~/.tapmyai-bridge` 保存程序、配置和本地数据。自动识别优先使用 Tailscale CLI，也可指定环境变量。不会自动更改防火墙或打开公网端口。
+
+## 本地模型服务
+
+在同一台电脑上可以同时运行多个模型服务。每个服务使用不同的本机端口。手机通过 Tailscale 连接 Bridge 的 47835 端口，Bridge 只向电脑的 127.0.0.1 转发受支持的接口。无需向局域网开放模型端口。模型及其 API 服务需自行安装并启动。
+
+| 服务与接口说明 | 安装标识 | 预设端口 | 模型管理 |
+| --- | --- | ---: | --- |
+| [Ollama](https://docs.ollama.com/api/openai-compatibility) | ollama | 11434 | 加载、卸载、保留时间 |
+| [LM Studio](https://lmstudio.ai/docs/developer/rest/load) | lmstudio | 1234 | 原生 API v1 加载、实例卸载、上下文设置 |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) | llamacpp | 8080 | 路由模式提供状态时可加载、卸载 |
+| [vLLM](https://docs.vllm.ai/en/latest/serving/openai_compatible_server/) | vllm | 8000 | 选择已提供的模型 |
+| [SGLang](https://github.com/sgl-project/sglang/blob/main/docs/docs/get-started/quickstart.mdx) | sglang | 30000 | 选择已提供的模型 |
+| [MLX LM](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/SERVER.md) | mlx | 8080 | 选择已提供的模型 |
+| [oMLX](https://github.com/jundot/omlx) | omlx | 8000 | 状态接口可用且模型 ID 为单段时可加载、卸载 |
+| [Jan](https://docs.jan.ai/desktop/api-preference) | jan | 1337 | 选择已提供的模型 |
+| [LocalAI](https://localai.io/docs/getting-started/models/) | localai | 8080 | 选择已提供的模型 |
+| [Xinference](https://inference.readthedocs.io/en/stable/user_guide/client_api.html) | xinference | 9997 | 选择已提供的模型 |
+| 其他 OpenAI 兼容服务 | openai | 8080 | 选择已提供的模型 |
+
+以上端口是可修改的预设。服务器需要能响应 `GET /v1/models` 和 `POST /v1/chat/completions`。图片、思考字段和 `/v1/embeddings` 取决于引擎版本和模型。聊天、后台任务、任务回执、电脑监控和指定目录只读导入均可独立使用，无需 Strata。电脑聊天同步、桌面助手与工具审批仍需 Strata。
+
+### 安装示例
+
+- 使用安装菜单选择服务编号，可用英文逗号多选。按提示填写实际端口。现有安装会保留已经启用的服务。也可以直接运行 `sh install.sh install-ollama` 或 `.\Install-Windows.cmd install-lmstudio` 追加一个服务。
+- 安装结束后，手机在「服务器管理」添加同名服务。粘贴终端显示的完整 Base URL，例如 `http://100.x.x.x:47835/local/ollama/v1`。用文本编辑器打开安装器显示的 `ollama.key`，把文件内的密钥填入 API Key。其他服务按各自安装标识使用独立地址与密钥。请勿公开密钥文件。
+- 电脑模型服务如果要求认证，将其自身的令牌写入 Bridge 安装目录的 `<标识>.upstream-key` 文件，例如 `jan.upstream-key`。只写令牌，不带 Bearer。限制文件仅本人可读。此令牌只用于电脑本机请求，手机上的 Bridge 密钥不会转交给模型服务。
+- 仅共享主动指定的资料目录。设置 `TAPMYAI_OLLAMA_LIBRARY_DIR` 等变量后重新运行安装器。本地服务只分享这个目录的第一层。目录、端口与密钥按服务隔离，任务保存在独立的 `task-results-<标识>` 目录里。
+
+非交互安装可指定完整的服务列表，未列出的服务会停用。若已有 Strata 也要继续使用，请在列表中包含 `strata`。以下示例同时启用三个本地服务，并为 vLLM 指定端口。
+
+```sh
+TAPMYAI_SERVICES=ollama,lmstudio,vllm TAPMYAI_VLLM_PORT=8001 sh install.sh
+```
+
+```powershell
+$env:TAPMYAI_SERVICES = 'ollama,lmstudio,vllm'
+$env:TAPMYAI_VLLM_PORT = '8001'
+.\Install-Windows.cmd install
+```
+
+默认的直连方式仍然可用。直接填写模型 API 地址时使用模型服务自己的密钥。Bridge 模式请另建服务器，避免把原有对话或密钥迁移到其他目标。
 
 ## 权限与数据
 
-**仅供自己可信的设备使用。** 能访问 Bridge 并持有此 API Key 的客户端可读取、更新和删除对话，控制本机模型和桌面助手，进行工具审批，并读取你开放的资料。请在 Tailscale 中限制访问设备，不要将这两个端口转发到公网。Bridge 通过 HTTP 在 Tailscale 内工作，自己不提供 TLS。仅支持本机 Tailscale IPv4 或本地测试地址 127.0.0.1，不监听所有网卡。
+**仅供自己可信的设备使用。** 能访问 Bridge 并持有 Strata API Key 的客户端可读取、更新和删除对话，控制本机模型和桌面助手，进行工具审批，并读取你开放的资料。请在 Tailscale 中限制访问设备，不要将这两个端口转发到公网。Bridge 通过 HTTP 在 Tailscale 内工作，自己不提供 TLS。仅支持本机 Tailscale IPv4 或本地测试地址 127.0.0.1，不监听所有网卡。
 
-Bridge 依赖 Strata 的本机控制接口和 `~/.strata/data/state.json` 中的 `serving.apiKey`。每次请求重新读取密钥。不同 Strata 版本的内部接口可能变化。聊天备份、图片缓存、任务输出与日志在安装目录以明文保存。后台任务保存规则见下文。不要公开安装目录或提交它的内容。
+Strata 模式依赖 Strata 的本机控制接口和 `~/.strata/data/state.json` 中的 `serving.apiKey`。每次请求重新读取密钥。不同 Strata 版本的内部接口可能变化。聊天备份、图片缓存、任务输出与日志在安装目录以明文保存。后台任务保存规则见下文。不要公开安装目录或提交它的内容。
 
 ## 同步保护
+
+从 v1.8.0 起，两端删除需要新版手机端传入已确认的会话版本和安装标识。Bridge 检查版本、运行状态并备份，再次检查后向 Strata 提交删除。若版本变化，手机取消删除并重新拉取会话。旧客户端的无版本删除会被拒绝。请同时更新手机端和 Bridge。最终的原子条件删除仍取决于 Strata 是否接受版本条件。
 
 从 v1.7.1 起，Bridge 使用安装目录中的 `.sync-id` 和 Strata 数据目录区分电脑。更新时保留此文件，换电脑时另建服务器。新版手机端会在同步时核对标识，Bridge 也会拒绝标识不符的写入。标识用于防止误操作，认证仍使用 Strata API Key。
 
@@ -90,7 +133,7 @@ Bridge 依赖 Strata 的本机控制接口和 `~/.strata/data/state.json` 中的
 
 ## 开发验证
 
-在仓库根目录运行 `node --test setup.test.mjs tasks.test.mjs`。测试使用临时配置与回环服务器，不会安装服务。用 `node simulator-fixture.mjs` 可以启动临时模拟端点，按回车结束。用 `python3 package.py` 将三份安装包和校验清单写入 `dist/`。只会打包显式列出的文件。
+在仓库根目录运行 `node --test setup.test.mjs tasks.test.mjs local.test.mjs`。测试使用临时配置与回环服务器，不会安装服务。用 `node simulator-fixture.mjs` 可以启动临时模拟端点，按回车结束。用 `python3 package.py` 将三份安装包和校验清单写入 `dist/`。只会打包显式列出的文件。
 
 ## License
 

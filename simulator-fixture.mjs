@@ -9,7 +9,7 @@ import http from 'node:http';
 const dir = mkdtempSync(join(tmpdir(), 'sim-strata-'));
 mkdirSync(join(dir, 'data'));
 writeFileSync(join(dir, 'data', 'state.json'), JSON.stringify({serving:{apiKey:'fixture'}}));
-for (const name of ['tasks.mjs','bridge.mjs']) copyFileSync(new URL(name,import.meta.url), join(dir,name));
+for (const name of ['tasks.mjs','bridge.mjs','local.mjs']) copyFileSync(new URL(name,import.meta.url), join(dir,name));
 const api = http.createServer(async (req,res) => {
   if (req.headers.authorization !== 'Bearer fixture') { res.writeHead(401); res.end(); return; }
   let body = '';

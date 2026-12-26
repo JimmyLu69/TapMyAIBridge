@@ -10,6 +10,8 @@
 !/README.md
 !/bridge.mjs
 !/tasks.mjs
+!/local.mjs
+!/local.test.mjs
 !/tasks.test.mjs
 !/setup.mjs
 !/setup.test.mjs
