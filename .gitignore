@@ -11,6 +11,11 @@
 !/bridge.mjs
 !/tasks.mjs
 !/local.mjs
+!/pairing.mjs
+!/downloads.mjs
+!/qrcode.mjs
+!/QR-LICENSE
+!/orchestration.test.mjs
 !/local.test.mjs
 !/tasks.test.mjs
 !/setup.mjs

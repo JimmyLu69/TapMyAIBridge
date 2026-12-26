@@ -76,7 +76,7 @@ test('Check mode handles spaces, missing credentials and loopback without instal
     {env,encoding:'utf8',cwd:new URL('.',import.meta.url),timeout:20000});
   assert.equal(launcher.status,0,launcher.stderr);
   assert(launcher.stdout.includes('127.0.0.1:47835'));
-  assert(result.stdout.includes('127.0.0.1:47835'));
+  assert(result.stdout.includes('Strata Base URL: http://127.0.0.1:47835/v1'));
   assert(!result.stdout.includes('fixture-value'));
   assert(!existsSync(join(root,'.stratachat-bridge')) && !existsSync(join(root,'StrataChatBridge')));
   assert(!existsSync(join(root,'.tapmyai-bridge')) && !existsSync(join(root,'TapMyAIBridge')));

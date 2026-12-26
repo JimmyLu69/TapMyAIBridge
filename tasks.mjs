@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { downloadModel, validRegistryID } from './downloads.mjs';
 
 const run = promisify(execFile);
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -12,59 +13,173 @@ const limit = 2 * 1024 * 1024;
 const ttl = 7 * 86400000;
 const terminal = state => !['queued', 'running'].includes(state);
 const now = () => new Date().toISOString();
-const value = x => typeof x === 'string' ? x : Array.isArray(x) ? x.map(t => value(t?.text ?? t?.content)).join('') : '';
+const reasoningKinds = new Set(['reasoning','reasoning_content','thinking','analysis','reasoning_text']);
+function value(input) {
+  if (typeof input === 'string') return input;
+  if (Array.isArray(input)) return input.map(value).join('');
+  if (!input || typeof input !== 'object') return '';
+  const text = input.text ?? input.content;
+  return typeof text === 'string' ? text : '';
+}
 
 export async function collect(response, update) {
-  if (!response.ok) throw new Error('HTTP ' + response.status);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error('HTTP ' + response.status);
+  }
   let ended = false;
   function accept(event) {
     if (event.error) throw new Error('upstream');
     const choice = event.choices?.[0];
-    const part = choice?.delta ?? choice?.message ?? {};
-    update(value(part.content), value(part.reasoning_content ?? part.reasoning ?? part.thinking),
+    const part = choice?.delta ?? choice?.message ?? event;
+    const chunks = Array.isArray(part.content) ? part.content : [part.content];
+    let content = '', inline = '';
+    for (const item of chunks) {
+      if (reasoningKinds.has(String(item?.type || '').toLowerCase()))
+        inline += value(item.thinking ?? item.reasoning ?? item);
+      else content += value(item);
+    }
+    update(content || value(choice?.text) || value(event.response),
+           value(part.reasoning_content) || value(part.reasoning) || value(part.thinking) || inline,
            event.usage?.completion_tokens, choice?.finish_reason);
-    if (choice?.finish_reason) ended = true;
+    if (choice?.finish_reason || event.done === true) ended = true;
   }
-  if (response.headers.get('content-type')?.includes('application/json')) {
+  if (response.headers.get('content-type')?.toLowerCase().includes('application/json')) {
     accept(await response.json());
     return;
   }
-  let tail = '', lines = [];
+  let tail = '', lines = [], length = 0;
   function dispatch() {
     const data = lines.join('\n').trim();
     lines = [];
+    length = 0;
     if (!data) return false;
     if (data === '[DONE]') return true;
     accept(JSON.parse(data));
     return false;
   }
-  for await (const part of response.body.pipeThrough(new TextDecoderStream())) {
-    tail += part;
-    if (tail.length > limit) throw new Error('size');
-    let i;
-    while ((i = tail.indexOf('\n')) >= 0) {
-      const line = tail.slice(0, i).trimEnd();
-      tail = tail.slice(i + 1);
-      if (!line) { if (dispatch()) return; }
-      else if (line.startsWith('data:')) {
-        if (lines.length && /^[\[{]/.test(line.slice(5).trimStart()) && /[}\]]$/.test(lines.at(-1).trim()) && dispatch()) return;
-        lines.push(line.slice(5).trimStart());
-        if (lines.length > 512) throw new Error('event');
+  function read(line) {
+    if (!line) return dispatch();
+    if (!line.startsWith('data:')) return false;
+    const next = line.slice(5).trimStart();
+    // Tolerate providers that emit one complete JSON object per line without
+    // an empty separator, but preserve legal multi-line JSON in an SSE event.
+    if (lines.length && /^(?:\{|\[DONE\])/.test(next) && /[}\]]$/.test(lines.at(-1).trim())) {
+      const previous = lines.join('\n').trim();
+      let complete = previous === '[DONE]';
+      if (!complete) {
+        try { JSON.parse(previous); complete = true; } catch { /* incomplete multi-line event */ }
       }
+      if (complete && dispatch()) return true;
     }
+    lines.push(next);
+    length += next.length;
+    if (lines.length > 512 || length > limit) throw new Error('event');
+    return false;
   }
-  if (tail.startsWith('data:')) lines.push(tail.slice(5).trim());
+  let afterCR = false;
+  for await (const part of response.body.pipeThrough(new TextDecoderStream())) {
+    if (!part) continue;
+    let start = afterCR && part[0] === '\n' ? 1 : 0;
+    afterCR = false;
+    for (let i = start; i < part.length; i++) {
+      if (part[i] !== '\n' && part[i] !== '\r') continue;
+      const line = tail + part.slice(start, i);
+      tail = '';
+      if (read(line.trimEnd())) return;
+      if (part[i] === '\r') {
+        if (part[i+1] === '\n') i++;
+        else if (i === part.length - 1) afterCR = true;
+      }
+      start = i + 1;
+    }
+    tail += part.slice(start);
+    if (tail.length > limit) throw new Error('size');
+  }
+  if (tail && read(tail.trimEnd())) return;
   if (!dispatch() && !ended) throw new Error('interrupted');
 }
 
+// A single FIFO per installation. Inputs live only in the bounded in-memory queue.
+// Different services own their result files and never receive one another's results.
+export class ComputerQueue {
+  waiting = [];
+  current = null;
+  switching = false;
+  get busy() { return !!this.current || !!this.waiting.length; }
+  position(store,id) {
+    const index = this.waiting.findIndex(row => row.store === store && row.job.id === id);
+    return index < 0 ? undefined : index + 1;
+  }
+  pump() {
+    if (this.current || !this.waiting.length) return;
+    const row = this.waiting.shift();
+    this.current = row;
+    row.store.execute(row).finally(() => { this.current = null; this.pump(); });
+  }
+}
+
+function contextRequest(body, Fail) {
+  const invalid = () => new Fail(400,'bad-context','Check messages and attachments.');
+  if (!Array.isArray(body?.messages) || !body.messages.length || body.messages.length > 512 ||
+      body.messages.at(-1)?.role !== 'user') throw invalid();
+  let size = 0;
+  const messages = body.messages.map((message,i) => {
+    const role = message?.role;
+    if (!['system','user','assistant'].includes(role) || (role === 'system' && i !== 0)) throw invalid();
+    let content = message.content;
+    if (typeof content === 'string' && content.trim()) {
+      size += Buffer.byteLength(content);
+    } else if (role === 'user' && Array.isArray(content) && content.length && content.length <= 32) {
+      content = content.map(part => {
+        if (part?.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+          size += Buffer.byteLength(part.text);
+          return { type:'text', text:part.text };
+        }
+        const url = part?.image_url?.url;
+        if (part?.type !== 'image_url' || typeof url !== 'string' ||
+            !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(url)) throw invalid();
+        size += url.length;
+        return { type:'image_url', image_url:{url} };
+      });
+    } else throw invalid();
+    return {role,content};
+  });
+  if (size > 24 * 1024 * 1024) throw new Fail(413,'too-big','Context too large.');
+  const out = {messages};
+  if (body.reasoning_effort != null) {
+    if (typeof body.reasoning_effort !== 'string' || !/^[a-z_-]{1,24}$/i.test(body.reasoning_effort)) throw invalid();
+    out.reasoning_effort = body.reasoning_effort;
+  }
+  if (body.reasoning_budget_tokens != null) {
+    const n = body.reasoning_budget_tokens;
+    if (!Number.isSafeInteger(n) || n <= 0 || n > 1048576) throw invalid();
+    out.reasoning_budget_tokens = n;
+  }
+  return out;
+}
+
+export function visibleAnswer(content) {
+  const pieces = content.split(/(<\/?(?:think|thinking|analysis|reasoning)>)/ig);
+  let depth = 0, result = '';
+  for (const piece of pieces) {
+    if (/^<\//.test(piece) && /^<\/(?:think|thinking|analysis|reasoning)>$/i.test(piece)) {
+      if (!depth) result = ''; // Some servers omit the opening tag.
+      else depth--;
+    } else if (/^<(?:think|thinking|analysis|reasoning)>$/i.test(piece)) depth++;
+    else if (!depth) result += piece;
+  }
+  return result.trim();
+}
+
 export class ComputerTasks {
-  constructor(directory, apiPort, Fail, apiHost = '127.0.0.1') {
+  constructor(directory, apiPort, Fail, apiHost = '127.0.0.1', scheduler = new ComputerQueue()) {
     this.directory = directory;
     this.apiPort = apiPort;
     this.apiHost = apiHost;
     this.Fail = Fail;
     this.jobs = new Map();
-    this.queue = [];
+    this.scheduler = scheduler;
     this.active = null;
     this.started = false;
   }
@@ -125,8 +240,9 @@ export class ComputerTasks {
   cancel(id) {
     const job = this.read(id);
     if (!terminal(job.state)) {
-      this.queue = this.queue.filter(row => row.job.id !== id);
-      job.state = 'cancelled';
+      this.scheduler.waiting = this.scheduler.waiting.filter(row => row.job !== job);
+      job.state = job.download?.service === 'lmstudio' ? 'interrupted' : 'cancelled';
+      if (this.scheduler.transfer?.job === job) this.scheduler.transfer.abort.abort();
       job.updated = now();
       if (this.active?.id === id) this.active.abort.abort();
       this.persist(job);
@@ -134,76 +250,168 @@ export class ComputerTasks {
     return job;
   }
 
-  submit(input, key) {
-    if (!uuid.test(input?.id) || typeof input.id !== 'string' || typeof input.prompt !== 'string' ||
-        !input.prompt.trim() || Buffer.byteLength(input.prompt) > 512000 ||
+  requestDownload(input, service, key) {
+    if (typeof input?.id !== 'string' || !uuid.test(input.id) || !validRegistryID(service,input.model) ||
+        Object.keys(input).some(k => !['id','model'].includes(k))) {
+      throw new this.Fail(400,'bad-download','Use a model identifier from the registry.');
+    }
+    if (this.jobs.has(input.id)) return this.read(input.id);
+    if (this.scheduler.transfer) throw new this.Fail(409,'busy','A download is already in progress.');
+    this.prune();
+    const job = { id:input.id,model:input.model,state:'running',created:now(),updated:now(),content:'',reasoning:'',
+      tokens:0,seconds:0,download:{service} };
+    this.persist(job);
+    this.jobs.set(job.id,job);
+    const abort = new AbortController();
+    this.scheduler.transfer = {job,abort};
+    this.transfer(job,service,key,abort);
+    return job;
+  }
+
+  async transfer(job,service,key,abort) {
+    const timer = setTimeout(() => abort.abort(),24 * 3600000);
+    const start = Date.now();
+    let saved = start;
+    try {
+      await downloadModel(service,this.apiPort,key,job.model,abort.signal,update => {
+        if (terminal(job.state)) return;
+        job.download = {service,...update};
+        job.updated = now();
+        job.seconds = (Date.now()-start)/1000;
+        if (Date.now()-saved > 5000) { this.persist(job); saved = Date.now(); }
+      });
+      if (!terminal(job.state)) {
+        job.state = 'done';
+        if (job.download.total) job.download.received = job.download.total;
+      }
+    } catch (error) {
+      if (!terminal(job.state)) {
+        job.state = abort.signal.aborted ? 'interrupted' : 'failed';
+        if (/^HTTP \d+$/.test(error.message)) job.error = error.message;
+      }
+    } finally {
+      clearTimeout(timer);
+      this.scheduler.transfer = null;
+      job.updated = now();
+      job.seconds = (Date.now()-start)/1000;
+      if (this.jobs.get(job.id) === job) {
+        try { this.persist(job); } catch { job.state = 'failed'; }
+      }
+    }
+  }
+
+  submit(input, key, options = {}) {
+    const context = options.context;
+    const steps = options.steps;
+    if (typeof input?.id !== 'string' || !uuid.test(input.id) ||
+        (!context && (typeof input.prompt !== 'string' || !input.prompt.trim() || Buffer.byteLength(input.prompt) > 512000)) ||
         typeof input.model !== 'string' || input.model.length > 400) {
       throw new this.Fail(400, 'bad-task', 'Invalid task.');
     }
     if (this.jobs.has(input.id)) return this.read(input.id);
-    if (this.queue.length >= 8) throw new this.Fail(429, 'busy', 'Queue full.');
+    if (this.scheduler.switching) throw new this.Fail(409,'operation-running','Model switch in progress.');
+    if (this.scheduler.waiting.length >= 8) throw new this.Fail(429, 'busy', 'Queue full.');
     this.prune();
     const job = { id: input.id, model: input.model, state: 'queued', created: now(), updated: now(),
                   content: '', reasoning: '', tokens: 0, seconds: 0 };
+    const request = context ? contextRequest(context,this.Fail) : undefined;
+    if (steps) { job.stepCount = steps.length; job.outputs = []; }
     this.persist(job);
     this.jobs.set(job.id, job);
-    this.queue.push({ job, key, prompt: input.prompt });
-    this.pump();
+    this.scheduler.waiting.push({ store:this, job, prompt:input.prompt, request,
+      steps:steps || [{target:this, key, model:input.model}] });
+    this.scheduler.pump();
     return job;
   }
 
-  async pump() {
-    if (this.active || !this.queue.length) return;
-    const { job, prompt, key } = this.queue.shift();
+  snapshot(job) {
+    return { ...job, position:this.scheduler.position(this,job.id), receipt:true };
+  }
+
+  async execute({job, prompt, request, steps}) {
     const abort = new AbortController();
     this.active = { id: job.id, abort };
     const timer = setTimeout(() => abort.abort(), 24 * 3600000);
     const start = Date.now();
-    let saved = start, bytes = 0, chars = 0, reported = false;
+    let saved = start, bytes = 0, estimated = false;
     try {
       job.state = 'running';
-      job.updated = now();
-      this.persist(job);
-      const response = await fetch('http://' + this.apiHost + ':' + this.apiPort + '/v1/chat/completions', {
-        method: 'POST', signal: abort.signal, redirect: 'error',
-        headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}), Accept: 'text/event-stream' },
-        body: JSON.stringify({ model: job.model || undefined, messages: [{ role: 'user', content: prompt }],
-                              stream: true, stream_options: { include_usage: true } })
-      });
-      await collect(response, (content, reasoning, tokens, reason) => {
+      for (const [index,step] of steps.entries()) {
         if (terminal(job.state)) return;
-        bytes += Buffer.byteLength(content) + Buffer.byteLength(reasoning);
-        if (bytes > limit) throw new Error('size');
-        job.content += content;
-        job.reasoning += reasoning;
-        if (reason === 'length') job.limited = true;
-        if (Number.isSafeInteger(tokens) && tokens > 0) { job.tokens = tokens; reported = true; }
-        const time = Date.now();
-        job.seconds = (time - start) / 1000;
-        if (bytes && job.first == null) job.first = job.seconds;
-        for (const c of content + reasoning) chars += c.codePointAt(0) >= 0x2e80 ? 0.7 : 0.25;
-        if (!reported) job.tokens = Math.ceil(chars);
-        job.estimated = !reported;
+        abort.signal.throwIfAborted();
+        const {target,key,model} = step;
+        job.model = model;
+        let input = prompt;
+        if (job.outputs) {
+          job.step = index + 1;
+          job.service = step.service;
+          for (const [i,output] of job.outputs.entries()) {
+            input += '\n\nStep ' + (i+1) + ' (' + output.role + '):\n' + output.text;
+          }
+        }
+        const data = request || {messages:[
+          ...(step.system ? [{role:'system',content:step.system}] : []),
+          {role:'user',content:input}
+        ]};
+        job.content = '';
+        job.reasoning = '';
         job.updated = now();
-        if (time - saved >= 2000) { this.persist(job); saved = time; }
-      });
-      if (!terminal(job.state)) job.state = !bytes ? 'failed' : job.limited ? 'interrupted' : 'done';
+        this.persist(job);
+        const begin = Date.now(), prior = job.tokens;
+        let chars = 0, reported = false;
+        const response = await fetch('http://' + target.apiHost + ':' + target.apiPort + '/v1/chat/completions', {
+          method:'POST', signal:abort.signal, redirect:'error',
+          headers:{'Content-Type':'application/json', ...(key ? {Authorization:'Bearer ' + key} : {}), Accept:'text/event-stream'},
+          body:JSON.stringify({ model:model || undefined, ...data, stream:true, stream_options:{include_usage:true} })
+        });
+        await collect(response, (content, reasoning, tokens, reason) => {
+          if (terminal(job.state)) return;
+          bytes += Buffer.byteLength(content) + Buffer.byteLength(reasoning);
+          if (bytes > limit) throw new Error('size');
+          job.content += content;
+          job.reasoning += reasoning;
+          if (reason === 'length') job.limited = true;
+          if (reason && !['stop','length','eos','end_turn'].includes(reason)) throw new Error('unfinished');
+          if (Number.isSafeInteger(tokens) && tokens > 0) { job.tokens = prior + tokens; reported = true; }
+          const time = Date.now();
+          job.seconds = (time - start) / 1000;
+          if (bytes && job.first == null) job.first = job.seconds;
+          for (const c of content + reasoning) chars += c.codePointAt(0) >= 0x2e80 ? 0.7 : 0.25;
+          if (!reported) job.tokens = prior + Math.ceil(chars);
+          job.estimated = estimated || !reported;
+          job.updated = now();
+          if (time - saved >= 2000) { this.persist(job); saved = time; }
+        });
+        if (terminal(job.state)) return;
+        if (job.limited) { job.state = 'interrupted'; break; }
+        const text = visibleAnswer(job.content);
+        if (!text) throw new Error('empty');
+        estimated ||= !reported;
+        if (job.outputs) {
+          job.outputs.push({ text, service:step.service, role:step.role, model,
+            tokens:job.tokens - prior, seconds:(Date.now() - begin)/1000 });
+          job.content = text;
+          job.reasoning = '';
+          this.persist(job);
+        }
+      }
+      if (!terminal(job.state)) job.state = 'done';
     } catch (e) {
       if (!terminal(job.state)) {
         job.state = bytes ? 'interrupted' : 'failed';
         if (/^HTTP \d+$/.test(e.message)) job.error = e.message;
+        if (e.message === 'size') job.error = 'Output limit';
+        if (e.message === 'empty') job.error = 'No answer';
       }
     } finally {
       clearTimeout(timer);
       job.updated = now();
       job.seconds = (Date.now() - start) / 1000;
-      // Cancellation may be followed immediately by deletion, before fetch rejects.
       if (this.jobs.get(job.id) === job) {
         try { this.persist(job); } catch { job.state = 'failed'; }
       }
       try { this.prune(); } catch { /* retry during scheduled cleanup */ }
       this.active = null;
-      this.pump();
     }
   }
 }

@@ -1,5 +1,5 @@
 // Local model servers stay bound to loopback. Each gets a private Bridge key,
-// a separate job queue and a fixed allowlist. The client never selects a host.
+// a separate result store and a fixed allowlist. The client never selects a host.
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, lstatSync } from 'node:fs';
 import { join, isAbsolute, resolve, dirname } from 'node:path';
@@ -24,6 +24,13 @@ export function settingsForLocal(env, old, config, home) {
     taken.add(+config.STRATA_PORT);
   }
   const result = { TAPMYAI_SERVICES: names.join(',') };
+  const optIn = env.TAPMYAI_MODEL_DOWNLOADS ?? old.TAPMYAI_MODEL_DOWNLOADS;
+  if (optIn && optIn.trim().toLowerCase() !== 'off') {
+    const allowed = services(optIn);
+    if (allowed.some(n => !['ollama','lmstudio'].includes(n))) throw new Error('TAPMYAI_MODEL_DOWNLOADS accepts ollama or lmstudio.');
+    const enabled = allowed.filter(n => names.includes(n));
+    if (enabled.length) result.TAPMYAI_MODEL_DOWNLOADS = enabled.join(',');
+  }
   for (const name of names.filter(n => n !== 'strata')) {
     const prefix = 'TAPMYAI_' + name.toUpperCase();
     const key = prefix + '_PORT';
@@ -53,13 +60,13 @@ export function phoneKey(dir, name, create = false) {
   return key;
 }
 
-export function localServices(config, dir, Fail) {
+export function localServices(config, dir, Fail, scheduler) {
   const local = new Map();
   for (const name of services(config.TAPMYAI_SERVICES)) {
     if (name === 'strata') continue;
     const prefix = 'TAPMYAI_' + name.toUpperCase();
     const port = Number(config[prefix + '_PORT']);
-    const tasks = new ComputerTasks(join(dir,'task-results-' + name),port,Fail);
+    const tasks = new ComputerTasks(join(dir,'task-results-' + name),port,Fail,'127.0.0.1',scheduler);
     const file = join(dir,name + '.upstream-key');
     const key = phoneKey(dir,name);
     const upstreamKey = () => {
@@ -69,7 +76,7 @@ export function localServices(config, dir, Fail) {
       if (!value || /[\r\n]/.test(value) || value === key) throw new Fail(503,'local-config','Check upstream key file.');
       return value;
     };
-    local.set(name, { name, port, tasks, key, upstreamKey, switching:false, folder:config[prefix + '_LIBRARY_DIR'] });
+    local.set(name, { name, port, tasks, key, upstreamKey, downloads:config.TAPMYAI_MODEL_DOWNLOADS?.split(',').includes(name) === true, folder:config[prefix + '_LIBRARY_DIR'] });
   }
   return local;
 }
@@ -84,7 +91,7 @@ const native = {
 function headers(key) {
   return { 'Content-Type':'application/json', ...(key ? { Authorization:'Bearer ' + key } : {}) };
 }
-function address(local,path) { return 'http://127.0.0.1:' + local.port + path; }
+function address(local,path) { return 'http://' + (local.host || '127.0.0.1') + ':' + local.port + path; }
 
 export async function localStatus(local) {
   try {
@@ -115,8 +122,8 @@ export async function forward(local, req, res, path, readBody, Fail) {
     } else if (Object.keys(body).some(k => !['model','instance_id','context_length'].includes(k))) {
       throw new Fail(400,'bad-load','Unsupported parameter.');
     }
-    if (local.tasks.active || local.tasks.queue.length || local.switching) throw new Fail(409,'busy','Model in use.');
-    local.switching = true;
+    if (local.tasks.scheduler.busy || local.tasks.scheduler.switching) throw new Fail(409,'busy','Model in use.');
+    local.tasks.scheduler.switching = true;
   }
   const stop = new AbortController();
   const onClose = () => stop.abort();
@@ -138,6 +145,6 @@ export async function forward(local, req, res, path, readBody, Fail) {
     throw new Fail(502,'local-offline','Cannot reach ' + local.name + ' on this computer.');
   } finally {
     res.off('close',onClose);
-    if (control) local.switching = false;
+    if (control) local.tasks.scheduler.switching = false;
   }
 }

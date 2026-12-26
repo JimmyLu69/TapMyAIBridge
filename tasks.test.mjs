@@ -35,6 +35,24 @@ test('GPU counters, unavailable readings and interrupted SSE', async () => {
   assert.equal(text, 'full');
 });
 
+test('typed reasoning stays separate across split UTF-8 and CRLF, multi-line JSON and a final unterminated DONE', async () => {
+  const data = Buffer.from(': comment\r\ndata: {"choices":[\r\ndata: {"delta":{"content":[' +
+    '{"type":"analysis","text":"private"},{"type":"text","text":"答"},' +
+    '{"type":"thinking","thinking":"-note"},"!"]}}]}\r\n\r\n' +
+    'data: {"choices":[{"delta":{"content":{"text":"tail"}}}]}\rdata: [DONE]');
+  for (const stride of [1,2,5,17,2048]) {
+    const body = new ReadableStream({start(controller) {
+      for (let i=0; i<data.length; i+=stride) controller.enqueue(data.subarray(i,i+stride));
+      controller.close();
+    }});
+    let content = '', hidden = '';
+    await collect(new Response(body), (answer, reasoning) => { content += answer; hidden += reasoning; });
+    assert.equal(content,'答!tail');
+    assert.equal(hidden,'private-note');
+  }
+  await assert.rejects(collect(new Response('data: {"choices":[{"delta":{"content":"partial"}}]}'), () => {}), /interrupted/);
+});
+
 test('isolated bridge: auth, disconnect, deduplication, restart, queue, cancellation and cleanup', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'strata-fixture-'));
   let requests = 0, worker, chatList = {chats:[]};
@@ -99,7 +117,7 @@ test('isolated bridge: auth, disconnect, deduplication, restart, queue, cancella
   linkSync(join(dir, 'private.txt'), join(library, 'linked.txt'));
   if (process.platform !== 'win32') symlinkSync(join(dir, 'private.txt'), join(library, 'symlink.txt'));
   writeFileSync(join(dir, 'data', 'state.json'), JSON.stringify({ serving:{ apiKey:'fixture' } }));
-  for (const file of ['bridge.mjs','tasks.mjs','local.mjs']) copyFileSync(new URL(file,import.meta.url), join(dir,file));
+  for (const file of ['bridge.mjs','tasks.mjs','local.mjs','pairing.mjs','downloads.mjs']) copyFileSync(new URL(file,import.meta.url), join(dir,file));
   const path = 'http://127.0.0.1:' + port + '/bridge/';
   async function call(suffix, method = 'GET', body) {
     const res = await fetch(path + suffix, { method, body: body && JSON.stringify(body),

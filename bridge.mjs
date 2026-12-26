@@ -2,6 +2,7 @@
 // Keep the original stratachat wire keys and history names for existing desktop sessions.
 // Strata uses its own key. Other providers use separate Bridge credentials.
 import http from 'node:http';
+import { setTimeout as wait } from 'node:timers/promises';
 import os from 'node:os';
 import { isIPv4 } from 'node:net';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -10,9 +11,10 @@ import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { open, readdir, realpath, lstat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
-import { ComputerTasks, machine } from './tasks.mjs';
+import { ComputerQueue, ComputerTasks, machine } from './tasks.mjs';
 import { services, settingsForLocal, localServices, localStatus, forward } from './local.mjs';
-const VERSION = '1.8.0';
+import { redeemPairing } from './pairing.mjs';
+const VERSION = '2.0.0';
 const DIR = dirname(fileURLToPath(import.meta.url));
 process.umask(0o077);
 const CONFIG = join(DIR, 'bridge-config.json');
@@ -62,10 +64,10 @@ if (apiHost !== '127.0.0.1' && (apiHost !== HOST || !isIPv4(apiHost))) {
   throw new Error('STRATA_API_HOST must be 127.0.0.1 or the local Bridge IPv4 address.');
 }
 const settings = settingsForLocal(process.env, config, {STRATA_BRIDGE_PORT:PORT, STRATA_PORT:STRATA.port, STRATA_API_PORT:port('STRATA_API_PORT',47832)}, os.homedir());
-const local = localServices(settings,DIR,Fail);
+const scheduler = new ComputerQueue();
+const local = localServices(settings,DIR,Fail,scheduler);
 const strataEnabled = services(settings.TAPMYAI_SERVICES).includes('strata');
-const strataTasks = new ComputerTasks(join(DIR, 'task-results'), port('STRATA_API_PORT', 47832), Fail, apiHost);
-let switching = false;
+const strataTasks = new ComputerTasks(join(DIR, 'task-results'), port('STRATA_API_PORT', 47832), Fail, apiHost, scheduler);
 
 // ---- API key ---------------------------------------------------------------
 // null: no key set. Throws when the file cannot be read (it may be mid-write): the caller answers 503, never "open".
@@ -138,6 +140,26 @@ function modelsView(n) {
   return { available: n.available === true, checking: n.checking === true, error: typeof n.error === 'string' ? n.error.slice(0, 400) : null, instances, models: available, job: jobView(running), lastLoad: jobView(last) };
 }
 const native = () => strata('GET', '/api/native');
+
+// The native start call returns while the model is still loading. Keep the
+// desktop queue reserved until that operation ends, even if the phone leaves.
+async function monitorLoad(id) {
+  let failures = 0;
+  try {
+    for (;;) {
+      await wait(1000, undefined, {ref:false});
+      try {
+        const state = await strata('GET', '/api/native', {timeout:5000});
+        const job = state.jobs?.find(item => item.id === id);
+        if (job?.state !== 'running' && job?.state !== 'queued') return;
+        failures = 0;
+      } catch {
+        // A closed desktop service cannot keep other engines blocked forever.
+        if (++failures >= 3) return;
+      }
+    }
+  } finally { scheduler.switching = false; }
+}
 
 async function loadModel(body) {
   const id = typeof body?.modelId === 'string' ? body.modelId : '';
@@ -766,11 +788,11 @@ function cleanPreferences(value) {
 }
 
 // ---- HTTP ------------------------------------------------------------------
-function readBody(req) {
+function readBody(req, max = MAX_BODY) {
   return new Promise((resolve, reject) => {
     const parts = [];
     let size = 0;
-    req.on('data', c => { size += c.length; if (size > MAX_BODY) { reject(new Fail(413, 'too-big', 'The request is too big.')); req.pause(); } else parts.push(c); });
+    req.on('data', c => { size += c.length; if (size > max) { reject(new Fail(413, 'too-big', 'The request is too big.')); req.pause(); } else parts.push(c); });
     req.on('error', reject);
     req.on('end', () => { try { resolve(size ? JSON.parse(Buffer.concat(parts).toString('utf8')) : {}); } catch { reject(new Fail(400, 'bad-json', 'The request must be JSON.')); } });
   });
@@ -889,6 +911,49 @@ function receipt(job) {
   });
 }
 
+// Short-lived, one-use workflow permits. The phone authenticates separately
+// to every selected service. No API keys are copied into a workflow payload.
+const permits = new Map();
+function permit(jobID, owner, service) {
+  if (typeof jobID !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(jobID) ||
+      typeof owner !== 'string' || !(local.has(owner) || (owner === 'strata' && strataEnabled)) || owner === service)
+    throw new Fail(400,'bad-grant','Invalid workflow destination.');
+  for (const [key,entry] of permits) if (entry.expires <= Date.now()) permits.delete(key);
+  if (permits.size >= 256) throw new Fail(429,'busy','Too many authorizations.');
+  const grant = randomUUID();
+  permits.set(grant,{jobID,owner,service,expires:Date.now()+120000});
+  return { grant };
+}
+function workflow(body, owner) {
+  const deny = () => new Fail(403,'workflow-access','Authorize every selected service first.');
+  const invalid = () => new Fail(400,'bad-workflow','Check workflow steps, models and instructions.');
+  if (!Array.isArray(body?.steps) || !body.steps.length || body.steps.length > 8) throw invalid();
+  const used = new Set();
+  const steps = body.steps.map(step => {
+    const {service,model,role,system} = step || {};
+    const target = local.get(service);
+    if ((!target && !(service === 'strata' && strataEnabled)) ||
+        typeof model !== 'string' || model.length > 400 || (target && !model.trim()) ||
+        !['research','draft','analysis','challenge','review','report','custom'].includes(role) ||
+        typeof system !== 'string' || !system.trim() || Buffer.byteLength(system) > 20000) throw invalid();
+    if (service !== owner) {
+      const grant = body.grants?.[service];
+      const auth = permits.get(grant);
+      if (!auth || auth.service !== service || auth.owner !== owner ||
+          auth.jobID !== body.id || auth.expires <= Date.now()) throw deny();
+      used.add(grant);
+    }
+    let key;
+    if (target) key = target.upstreamKey();
+    else {
+      try { key = strataKey(); } catch { /* fail closed */ }
+      if (!key) throw new Fail(503,'no-key','Check Strata settings.');
+    }
+    return { service,model,role,system,key,target:target?.tasks ?? strataTasks };
+  });
+  return {steps,used};
+}
+
 async function route(req, method, path, query, key, provider) {
   const tasks = provider?.tasks ?? strataTasks;
   if (method === 'GET' && path === '/bridge/library') return libraryFiles(undefined, provider);
@@ -899,22 +964,40 @@ async function route(req, method, path, query, key, provider) {
     const active = [...tasks.jobs.values()].filter(j => ['queued','running'].includes(j.state));
     return { ...await machine(), running: active.length, tasks: active.map(({ model, state, seconds, tokens }) => ({ model, state, seconds, tokens })) };
   }
-  if (path === '/bridge/tasks' && method === 'POST') {
+  if (path === '/bridge/tasks/download' && method === 'POST') {
+    if (!provider?.downloads) throw new Fail(403,'downloads-disabled','Enable downloads locally for this service.');
+    const body = await readBody(req,4096);
     tasks.open();
-    const body = await readBody(req);
-    if ((provider ? provider.switching : switching) && !tasks.jobs.has(body?.id)) throw new Fail(409, 'operation-running', 'Model switch in progress.');
+    return tasks.snapshot(tasks.requestDownload(body,provider.name,provider.upstreamKey()));
+  }
+  if (path === '/bridge/tasks/grant' && method === 'POST') {
+    const body = await readBody(req,4096);
+    return permit(body?.id,body?.owner,provider?.name ?? 'strata');
+  }
+  if (method === 'POST' && ['/bridge/tasks','/bridge/tasks/context','/bridge/tasks/workflow'].includes(path)) {
+    tasks.open();
+    const context = path.endsWith('/context');
+    const plan = path.endsWith('/workflow');
+    const body = await readBody(req,context ? 32 * 1024 * 1024 : 1024 * 1024);
+    if (tasks.jobs.has(body?.id)) return tasks.snapshot(tasks.read(body.id));
+    if (plan) {
+      const {steps,used} = workflow(body,provider?.name ?? 'strata');
+      const job = tasks.submit({id:body.id,model:steps[0].model,prompt:body.prompt},undefined,{steps});
+      for (const grant of used) permits.delete(grant);
+      return tasks.snapshot(job);
+    }
     if (provider && (typeof body?.model !== 'string' || !body.model.trim())) throw new Fail(400,'bad-model','Select a model first.');
-    return { ...tasks.submit(body, provider ? provider.upstreamKey() : key), receipt: true };
+    return tasks.snapshot(tasks.submit(body, provider ? provider.upstreamKey() : key, {context:context ? body : undefined}));
   }
   const task = /^\/bridge\/tasks\/([0-9a-f-]{36})(\/cancel|\/receipt)?$/i.exec(path);
   if (task) {
     tasks.open();
     if (method === 'POST' && task[2] === '/cancel') return tasks.cancel(task[1]);
     if (method === 'GET' && task[2] === '/receipt') return receipt(tasks.read(task[1]));
-    if (method === 'GET' && !task[2]) return { ...tasks.read(task[1]), receipt: true };
+    if (method === 'GET' && !task[2]) return tasks.snapshot(tasks.read(task[1]));
     if (method === 'DELETE' && !task[2]) return tasks.remove(task[1]);
   }
-  if (method === 'GET' && path === '/bridge/health') return { ok: true, version: VERSION };
+  if (method === 'GET' && path === '/bridge/health') return { ok: true, version: VERSION, features:['context','workflow','shared-queue',...(provider?.downloads ? ['download'] : [])] };
   // No desktop chat, agent or Strata control routes for local model keys.
   if (provider) {
     if (method === 'GET' && path === '/bridge/status') {
@@ -938,11 +1021,19 @@ async function route(req, method, path, query, key, provider) {
   if (method === 'POST' && path === '/bridge/agent/command') return command(await readBody(req));
   if (method === 'POST' && (path === '/bridge/models/load' || path === '/bridge/models/unload')) {
     const body = await readBody(req);
-    if (tasks.active || tasks.queue.length) throw new Fail(409, 'busy', 'Background tasks are still running.');
-    if (switching) throw new Fail(409, 'operation-running', 'Model switch in progress.');
-    switching = true;
-    try { return await (path.endsWith('/load') ? loadModel(body) : unloadModel(body)); }
-    finally { switching = false; }
+    if (scheduler.busy) throw new Fail(409, 'busy', 'Background tasks are still running.');
+    if (scheduler.switching) throw new Fail(409, 'operation-running', 'Model switch in progress.');
+    scheduler.switching = true;
+    let started;
+    try {
+      const result = await (path.endsWith('/load') ? loadModel(body) : unloadModel(body));
+      if (result.started?.id && (result.job?.id === result.started.id ||
+          ['queued','running'].includes(result.started.state))) started = result.started.id;
+      return result;
+    } finally {
+      if (started) void monitorLoad(started);
+      else scheduler.switching = false;
+    }
   }
   const op = /^\/bridge\/operations\/([a-z0-9-]{1,64})\/cancel$/.exec(path);
   if (op && method === 'POST') return cancelLoad(op[1]);
@@ -986,11 +1077,23 @@ const server = http.createServer(async (req, res) => {
   const method = req.method ?? 'GET', path = String(req.url ?? '/').split('?')[0];
   try {
     if (req.headers.origin !== undefined) throw new Fail(403, 'browser', 'Web pages may not use this bridge.');
+    if (path === '/bridge/pair' && method === 'POST') {
+      const body = await readBody(req,4096);
+      const result = redeemPairing(DIR,HOST,PORT,body,service => {
+        if (service !== 'strata') return local.get(service)?.key;
+        try { return strataEnabled && strataKey(); } catch { return null; }
+      },Fail);
+      return send(res,200,result);
+    }
     const match = /^\/local\/([a-z]+)(\/.*)$/.exec(path);
     const provider = match && local.get(match[1]);
     if (match ? !provider : !strataEnabled) throw new Fail(404,'not-found','Service not enabled.');
     const key = await requireKey(req, provider);
     const endpoint = provider ? match[2] : path;
+    // Paired Strata phones need only the Bridge port, even with a loopback-only API.
+    if (!provider && endpoint.startsWith('/v1/')) {
+      return await forward({name:'strata',host:apiHost,port:strataTasks.apiPort,upstreamKey:() => key},req,res,endpoint,readBody,Fail);
+    }
     if (provider && !endpoint.startsWith('/bridge/')) return await forward(provider,req,res,endpoint,readBody,Fail);
     const expected = req.headers['x-tapmyai-instance'];
     if (expected !== undefined && expected !== instanceID) {

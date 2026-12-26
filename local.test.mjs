@@ -85,8 +85,9 @@ test('isolated local providers: SSE, model lifecycle, jobs, authorization, docum
   await once(temp,'listening');
   config.STRATA_BRIDGE_PORT=String(temp.address().port);
   await new Promise(r=>temp.close(r));
-  for (const file of ['bridge.mjs','tasks.mjs','local.mjs']) copyFileSync(new URL(file,import.meta.url),join(root,file));
+  for (const file of ['bridge.mjs','tasks.mjs','local.mjs','pairing.mjs','downloads.mjs']) copyFileSync(new URL(file,import.meta.url),join(root,file));
   writeFileSync(join(root,'bridge-config.json'),JSON.stringify(config));
+  config.TAPMYAI_MODEL_DOWNLOADS = '';
   const base = 'http://127.0.0.1:'+config.STRATA_BRIDGE_PORT;
   const request = (name,path,body,key=keys[name]) => fetch(base+(name?'/local/'+name:'')+path,{
     headers:{Authorization:'Bearer '+key},method:body?'POST':'GET',body:body && JSON.stringify(body)
@@ -126,6 +127,8 @@ test('isolated local providers: SSE, model lifecycle, jobs, authorization, docum
     assert.equal((await request(name==='ollama'?'lmstudio':'ollama','/bridge/tasks/'+id)).status,404);
     assert(!readFileSync(join(root,'task-results-'+name,id+'.json'),'utf8').includes(keys[name]));
   }
+  assert.equal((await request('ollama','/bridge/tasks/download',{id:randomUUID(),model:'demo'})).status,403);
+  assert.equal((await request('ollama','/api/pull',{model:'demo'})).status,404);
   for (const [name,path,body] of [
     ['ollama','/api/tags'], ['ollama','/api/ps'], ['ollama','/api/generate',{model:'a',prompt:'',keep_alive:'5m'}],
     ['lmstudio','/api/v1/models'], ['lmstudio','/api/v1/models/load',{model:'a'}], ['lmstudio','/api/v1/models/unload',{instance_id:'b'}],

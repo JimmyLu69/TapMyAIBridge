@@ -10,6 +10,33 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { createInterface } from 'node:readline/promises';
 import { services, defaults, settingsForLocal, phoneKey } from './local.mjs';
 
+import { issuePairing } from './pairing.mjs';
+import qrcode from './qrcode.mjs';
+
+export function pairingArt(link) {
+  const qr = qrcode(0,'M');
+  qr.addData(link);
+  qr.make();
+  return qr.createASCII(1,4);
+}
+
+function showPairing(config, selection) {
+  if (!process.stdout.isTTY) throw new Error('Run pair in an interactive terminal. Do not send codes to log files.');
+  const link = issuePairing(dir,config,selection);
+  const art = pairingArt(link);
+  console.log('TapMyAI: scan in Settings or paste the link. Private, single use, expires in 3 minutes.');
+  // The half-block renderer uses the foreground for white. Preserve a white
+  // quiet zone even on terminals with a light background.
+  if (process.stdout.columns && process.stdout.columns < art.indexOf('\n')) {
+    console.log('Widen this window and run pair again for a QR code, or paste the link below.');
+  } else if (process.stdout.hasColors?.()) {
+    console.log(art.split('\n').map(line => '\x1b[97;40m' + line + '\x1b[0m').join('\n'));
+  } else {
+    console.log(art);
+  }
+  console.log(link);
+}
+
 const here = dirname(fileURLToPath(import.meta.url));
 const me = process.platform;
 const home = homedir();
@@ -210,10 +237,11 @@ export async function health(config) {
 }
 
 function show(config) {
+  if (config.TAPMYAI_MODEL_DOWNLOADS) console.log('Remote model downloads enabled for: ' + config.TAPMYAI_MODEL_DOWNLOADS);
   console.log('Bridge: http://' + config.STRATA_BRIDGE_HOST + ':' + config.STRATA_BRIDGE_PORT);
   for (const name of services(config.TAPMYAI_SERVICES)) {
     if (name === 'strata') {
-      console.log('Strata Base URL: http://' + config.STRATA_BRIDGE_HOST + ':' + config.STRATA_API_PORT + '/v1');
+      console.log('Strata Base URL: http://' + config.STRATA_BRIDGE_HOST + ':' + config.STRATA_BRIDGE_PORT + '/v1');
       console.log('Use the Strata API key.');
     } else {
       console.log(name + ' Base URL: http://' + config.STRATA_BRIDGE_HOST + ':' + config.STRATA_BRIDGE_PORT + '/local/' + name + '/v1');
@@ -222,7 +250,7 @@ function show(config) {
   }
 }
 
-const source = ['bridge.mjs','tasks.mjs','local.mjs','setup.mjs','LICENSE'];
+const source = ['bridge.mjs','tasks.mjs','local.mjs','pairing.mjs','downloads.mjs','qrcode.mjs','QR-LICENSE','setup.mjs','LICENSE'];
 
 // On an interactive install offer local services even when Strata is absent.
 // Explicit TAPMYAI_SERVICES replaces the selection. Adding by menu keeps installed services.
@@ -251,9 +279,9 @@ async function main() {
   const [requested = 'install', runtime] = process.argv.slice(2);
   const add = requested.startsWith('install-') ? requested.slice(8) : undefined;
   if (add !== undefined && add !== 'strata' && !Object.hasOwn(defaults, add)) throw new Error('Unknown local service.');
-  const action = add ? 'install' : requested;
-  if (!['install','uninstall','status','check','help'].includes(action)) throw new Error('Use install, status, check, uninstall or help.');
-  if (action === 'help') { console.log('TapMyAI Bridge | install | check | status | uninstall'); return; }
+  const action = add ? 'install' : requested.startsWith('pair-') ? 'pair' : requested;
+  if (!['install','uninstall','pair','status','check','help'].includes(action)) throw new Error('Use install, pair, status, check, uninstall or help.');
+  if (action === 'help') { console.log('TapMyAI Bridge | install | pair | pair-ollama | check | status | uninstall'); return; }
   if (!['darwin','linux','win32'].includes(me)) throw new Error('Unsupported platform.');
   if (Number(process.versions.node.split('.')[0]) < 22) throw new Error('Node.js 22+ required.');
   process.umask(0o077);
@@ -264,6 +292,7 @@ async function main() {
   if (action === 'uninstall') {
     if (!installed) return console.log('Not installed.');
     service('uninstall',process.execPath);
+    if (existsSync(join(dir,'.pair-once'))) unlinkSync(join(dir,'.pair-once'));
     for (const name of [...source, 'node','node.exe']) {
       const path = join(dir,name);
       if (existsSync(path) && path !== process.execPath) unlinkSync(path);
@@ -272,6 +301,12 @@ async function main() {
     return;
   }
   const old = existsSync(configFile) ? JSON.parse(readFileSync(configFile,'utf8')) : {};
+  if (action === 'pair') {
+    if (!installed || !existsSync(join(dir,'pairing.mjs'))) throw new Error('Install or update TapMyAI Bridge first.');
+    const selected = requested === 'pair' ? undefined : requested.slice(5);
+    if (selected === '') throw new Error('Choose a service.');
+    return showPairing(old, selected);
+  }
   if (action === 'status') {
     if (!installed) throw new Error('Not installed.');
     await health(old);
@@ -303,8 +338,9 @@ async function main() {
         !await listening('127.0.0.1',config.STRATA_API_PORT) && await listening(host,config.STRATA_API_PORT)) {
       config.STRATA_API_HOST = host;
     }
-    if (!await listening(host,config.STRATA_API_PORT)) {
-      console.warn('Strata API is not reachable at this address yet. Enable API sharing on the Tailscale address in Strata.');
+    if (!await listening(config.STRATA_API_HOST,config.STRATA_API_PORT)) {
+      console.warn('Strata API is not listening at ' + config.STRATA_API_HOST + ':' + config.STRATA_API_PORT +
+                   ' yet. Enable the API in Strata or check STRATA_API_HOST and STRATA_API_PORT.');
     }
   }
   if (action === 'check') { show(config); return; }
@@ -321,6 +357,7 @@ async function main() {
   if (await listening(host,config.STRATA_BRIDGE_PORT)) throw new Error('Port already in use. Stop the previous Bridge first.');
   mkdirSync(dir,{recursive:true,mode:0o700});
   write(managed,marker);
+  if (existsSync(join(dir,'.pair-once'))) unlinkSync(join(dir,'.pair-once'));
   for (const name of names) if (name !== 'strata') phoneKey(dir,name,true);
   if (runtime === '--private-node' && process.execPath !== node) write(node,readFileSync(process.execPath),0o700);
   for (const name of source) write(join(dir,name),readFileSync(join(here,name)));
@@ -332,6 +369,8 @@ async function main() {
       await health(config);
       console.log('TapMyAI Bridge installed for your user. Data: ' + dir);
       show(config);
+      if (process.stdout.isTTY) showPairing(config, add);
+      else console.log('To scan a code, run the installer with the pair argument in an interactive terminal.');
       return;
     } catch (e) { failure = e; await wait(500); }
   }

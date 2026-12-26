@@ -9,7 +9,7 @@ import zipfile
 root = Path(__file__).resolve().parent
 output = root / "dist"
 output.mkdir(exist_ok=True)
-common = ["LICENSE", "README.md", "logo.svg", "bridge.mjs", "setup.mjs", "tasks.mjs", "local.mjs"]
+common = ["LICENSE", "README.md", "logo.svg", "bridge.mjs", "setup.mjs", "tasks.mjs", "local.mjs", "pairing.mjs", "downloads.mjs", "qrcode.mjs", "QR-LICENSE"]
 extra = {
     "windows.zip": ["Install-Windows.cmd"],
     "macos.tar.gz": ["Install-macOS.command", "install.sh"],
