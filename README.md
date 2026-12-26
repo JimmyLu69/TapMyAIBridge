@@ -2,6 +2,8 @@
 
 # TapMyAI Bridge
 
+[使用帮助 / Support](https://jimmylu69.github.io/TapMyAIBridge/support/) · [隐私政策 / Privacy](https://jimmylu69.github.io/TapMyAIBridge/privacy/)
+
 [![Desktop compatibility](https://github.com/JimmyLu69/TapMyAIBridge/actions/workflows/test.yml/badge.svg)](https://github.com/JimmyLu69/TapMyAIBridge/actions/workflows/test.yml) · [MIT](LICENSE) · [Releases](https://github.com/JimmyLu69/TapMyAIBridge/releases)
 
 Optional, self-hosted companion for TapMyAI on iOS. Connect to Ollama, LM Studio, llama.cpp, vLLM, MLX LM and other local servers over Tailscale. [Strata desktop](https://github.com/Niko1221/Strata) is optional. This is an independent project. The iOS app, Strata itself and user data are not part of this repository.

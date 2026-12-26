@@ -8,6 +8,15 @@
 !/LICENSE
 !/logo.svg
 !/README.md
+!/.github/ISSUE_TEMPLATE.md
+!/docs/
+!/docs/.nojekyll
+!/docs/site.css
+!/docs/index.html
+!/docs/privacy/
+!/docs/privacy/index.html
+!/docs/support/
+!/docs/support/index.html
 !/bridge.mjs
 !/tasks.mjs
 !/local.mjs
