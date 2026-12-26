@@ -9,7 +9,7 @@ import zipfile
 root = Path(__file__).resolve().parent
 output = root / "dist"
 output.mkdir(exist_ok=True)
-common = ["LICENSE", "README.md", "bridge.mjs", "setup.mjs", "tasks.mjs"]
+common = ["LICENSE", "README.md", "logo.svg", "bridge.mjs", "setup.mjs", "tasks.mjs"]
 extra = {
     "windows.zip": ["Install-Windows.cmd"],
     "macos.tar.gz": ["Install-macOS.command", "install.sh"],
@@ -25,8 +25,8 @@ def content(name):
 
 sums = []
 for target, files in extra.items():
-    archive = output / ("StrataChatBridge-" + target)
-    entries = {"StrataChatBridge/" + name: content(name) for name in common + files}
+    archive = output / ("TapMyAIBridge-" + target)
+    entries = {"TapMyAIBridge/" + name: content(name) for name in common + files}
     if target.endswith(".zip"):
         with zipfile.ZipFile(archive, "w") as dest:
             for name, data in entries.items():

@@ -6,6 +6,7 @@
 !/.github/workflows/
 !/.github/workflows/test.yml
 !/LICENSE
+!/logo.svg
 !/README.md
 !/bridge.mjs
 !/tasks.mjs

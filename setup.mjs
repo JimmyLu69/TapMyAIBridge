@@ -10,11 +10,23 @@ import { setTimeout as wait } from 'node:timers/promises';
 const here = dirname(fileURLToPath(import.meta.url));
 const me = process.platform;
 const home = homedir();
-const dir = me === 'win32' ? join(process.env.LOCALAPPDATA, 'StrataChatBridge') : join(home, '.stratachat-bridge');
+// Reuse the original data directory and service identity when upgrading a managed 1.6 install.
+export function installIdentity(base, windows, exists = existsSync) {
+  const oldDir = join(base, windows ? 'StrataChatBridge' : '.stratachat-bridge');
+  const newDir = join(base, windows ? 'TapMyAIBridge' : '.tapmyai-bridge');
+  const legacy = exists(oldDir);
+  if (legacy && exists(newDir)) throw new Error('Both Bridge directories exist. Resolve the duplicate before continuing.');
+  const name = legacy ? 'StrataChatBridge' : 'TapMyAIBridge';
+  return {
+    dir: legacy ? oldDir : newDir, name,
+    label: 'io.github.jimmylu69.' + name.toLowerCase(),
+    linuxUnit: legacy ? 'stratachat-bridge.service' : 'tapmyai-bridge.service',
+    marker: name + ' managed install v1',
+  };
+}
+const {dir, name: taskName, label, linuxUnit, marker} = installIdentity(
+  me === 'win32' ? process.env.LOCALAPPDATA : home, me === 'win32');
 const configFile = join(dir, 'bridge-config.json');
-const label = 'io.github.jimmylu69.stratachatbridge';
-const linuxUnit = 'stratachat-bridge.service';
-const marker = 'StrataChatBridge managed install v1';
 const portDefaults = {STRATA_PORT:'47831', STRATA_API_PORT:'47832', STRATA_BRIDGE_PORT:'47835'};
 
 export function tailAddress(value) {
@@ -98,17 +110,23 @@ export function serviceFile(platform, node, script) {
       '<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>15</integer></dict></plist>\n';
   }
   const quote = s => '"' + s.replaceAll('\\','\\\\').replaceAll('"','\\"').replaceAll('%','%%').replaceAll('$','$$$$') + '"';
-  return '# ' + marker + '\n[Unit]\nDescription=StrataChatBridge\n[Service]\nExecStart=' + quote(node) + ' ' + quote(script) +
+  return '# ' + marker + '\n[Unit]\nDescription=TapMyAI Bridge\n[Service]\nExecStart=' + quote(node) + ' ' + quote(script) +
     '\nRestart=on-failure\nRestartSec=10s\nUMask=0077\nNoNewPrivileges=true\n[Install]\nWantedBy=default.target\n';
 }
 
 function windows(action, node, script) {
   const ps = String.raw`
 $ErrorActionPreference = 'Stop'
-$name = 'StrataChatBridge'
+$name = $env:BRIDGE_TASK
+if ($env:BRIDGE_ACTION -eq 'check') {
+  $other = if ($name -eq 'TapMyAIBridge') { 'StrataChatBridge' } else { 'TapMyAIBridge' }
+  if (Get-ScheduledTask -TaskName $other -TaskPath '\' -ErrorAction SilentlyContinue) {
+    throw "Another Bridge task exists ($other). Check the migration guide."
+  }
+}
 $current = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
 if ($current -and $current.Description -ne $env:BRIDGE_MARKER) {
-  throw 'An older or unrelated StrataChatBridge task exists. Stop and unregister it before migrating.'
+  throw "An older or unrelated task exists ($name). Stop and unregister it before migrating."
 }
 if ($env:BRIDGE_ACTION -eq 'check') { return }
 if ($current) {
@@ -128,7 +146,7 @@ Start-ScheduledTask -TaskName $name
 `;
   command(join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),
     ['-NoProfile','-NonInteractive','-Command',ps],
-    { BRIDGE_ACTION:action, BRIDGE_NODE:node, BRIDGE_SCRIPT:script, BRIDGE_MARKER:marker });
+    { BRIDGE_ACTION:action, BRIDGE_NODE:node, BRIDGE_SCRIPT:script, BRIDGE_MARKER:marker, BRIDGE_TASK:taskName });
 }
 
 function service(action, node) {
@@ -186,14 +204,14 @@ export async function health(config) {
 function show(config) {
   console.log('Bridge: http://' + config.STRATA_BRIDGE_HOST + ':' + config.STRATA_BRIDGE_PORT);
   console.log('App Base URL: http://' + config.STRATA_BRIDGE_HOST + ':' + config.STRATA_API_PORT + '/v1');
-  console.log('In StrataChat, use the Strata API key and run Network Diagnostics.');
+  console.log('In TapMyAI, use the Strata API key and run Network Diagnostics.');
 }
 
 const source = ['bridge.mjs','tasks.mjs','setup.mjs','LICENSE'];
 async function main() {
   const [action = 'install', runtime] = process.argv.slice(2);
   if (!['install','uninstall','status','check','help'].includes(action)) throw new Error('Use install, status, check, uninstall or help.');
-  if (action === 'help') { console.log('StrataChatBridge | install | check | status | uninstall'); return; }
+  if (action === 'help') { console.log('TapMyAI Bridge | install | check | status | uninstall'); return; }
   if (!['darwin','linux','win32'].includes(me)) throw new Error('Unsupported platform.');
   if (Number(process.versions.node.split('.')[0]) < 22) throw new Error('Node.js 22+ required.');
   process.umask(0o077);
@@ -256,7 +274,7 @@ async function main() {
   for (let n = 0; n < 30; n++) {
     try {
       await health(config);
-      console.log('StrataChatBridge installed for your user. Data: ' + dir);
+      console.log('TapMyAI Bridge installed for your user. Data: ' + dir);
       show(config);
       return;
     } catch (e) { failure = e; await wait(500); }
@@ -265,5 +283,5 @@ async function main() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch(e => { console.error('StrataChatBridge: ' + e.message); process.exitCode = 1; });
+  main().catch(e => { console.error('TapMyAI Bridge: ' + e.message); process.exitCode = 1; });
 }

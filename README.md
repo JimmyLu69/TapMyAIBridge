@@ -1,26 +1,28 @@
-# StrataChatBridge
+<img src="logo.svg" width="84" alt="TapMyAI">
 
-[![Desktop compatibility](https://github.com/JimmyLu69/StrataChatBridge/actions/workflows/test.yml/badge.svg)](https://github.com/JimmyLu69/StrataChatBridge/actions/workflows/test.yml) · [MIT](LICENSE) · [Releases](https://github.com/JimmyLu69/StrataChatBridge/releases)
+# TapMyAI Bridge
 
-Optional, self-hosted companion for StrataChat on iOS. It connects to a running [Strata desktop](https://github.com/Niko1221/Strata) instance over your private Tailscale network. This is an independent project. The iOS app, Strata itself and user data are not part of this repository.
+[![Desktop compatibility](https://github.com/JimmyLu69/TapMyAIBridge/actions/workflows/test.yml/badge.svg)](https://github.com/JimmyLu69/TapMyAIBridge/actions/workflows/test.yml) · [MIT](LICENSE) · [Releases](https://github.com/JimmyLu69/TapMyAIBridge/releases)
+
+Optional, self-hosted companion for TapMyAI on iOS. It connects to a running [Strata desktop](https://github.com/Niko1221/Strata) instance over your private Tailscale network. This is an independent project. The iOS app, Strata itself and user data are not part of this repository.
 
 普通聊天只需模型 API。Bridge 可以让手机同步电脑对话、加载和卸载模型、查看电脑状态、使用桌面助手及工具审批、运行后台任务、导入指定资料目录。电脑需保持开机并登录。
 
 ## 一键安装 · Quick install
 
 1. 在同一台电脑上打开 Strata 和 [Tailscale](https://tailscale.com/download)，让手机加入同一个私人网络。在 Strata 开启 API，设置独立的强密钥，确保手机能通过电脑的 Tailscale 地址访问模型 API。
-2. 在**电脑**上下载对应的 v1.6.0 压缩包，解压后运行。请使用当前桌面用户，无需 sudo。可以先核对 [SHA256SUMS](https://github.com/JimmyLu69/StrataChatBridge/releases/download/v1.6.0/SHA256SUMS) 或检查安装器源码。
+2. 在**电脑**上下载对应的 v1.7.0 压缩包，解压后运行。请使用当前桌面用户，无需 sudo。可以先核对 [SHA256SUMS](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.7.0/SHA256SUMS) 或检查安装器源码。
 3. 将安装器显示的 Base URL 和 Strata 的 API Key 填入 iOS 的「连接设置」，控制地址默认留空。在「网络诊断」检查 API 和 Bridge。连接失败时先确认两端 Tailscale 在线、API 端口正确、Strata 正在运行。
 
 | 系统 | 安装包 | 解压后运行 | 登录时启动 |
 | --- | --- | --- | --- |
-| Windows 10/11 | [Windows ZIP](https://github.com/JimmyLu69/StrataChatBridge/releases/download/v1.6.0/StrataChatBridge-windows.zip) | 双击 `Install-Windows.cmd` | 当前用户计划任务 StrataChatBridge |
-| macOS | [macOS tar.gz](https://github.com/JimmyLu69/StrataChatBridge/releases/download/v1.6.0/StrataChatBridge-macos.tar.gz) | 双击 `Install-macOS.command`，或在解压目录运行 `sh install.sh` | 用户 LaunchAgent |
-| Linux | [Linux tar.gz](https://github.com/JimmyLu69/StrataChatBridge/releases/download/v1.6.0/StrataChatBridge-linux.tar.gz) | 在解压目录运行 `sh install.sh` | systemd 用户服务 |
+| Windows 10/11 | [Windows ZIP](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.7.0/TapMyAIBridge-windows.zip) | 双击 `Install-Windows.cmd` | 当前用户计划任务 TapMyAIBridge |
+| macOS | [macOS tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.7.0/TapMyAIBridge-macos.tar.gz) | 双击 `Install-macOS.command`，或在解压目录运行 `sh install.sh` | 用户 LaunchAgent |
+| Linux | [Linux tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.7.0/TapMyAIBridge-linux.tar.gz) | 在解压目录运行 `sh install.sh` | systemd 用户服务 |
 
 安装包是公开脚本，没有平台代码签名。支持 x64 和 ARM64，Linux 自动下载的运行时面向 glibc 系统。安装器复用可用的 Node.js 22+，找不到时从 [Node.js 官方站](https://nodejs.org/dist/v24.24.0/SHASUMS256.txt) 下载 v24.24.0，核对安装器内置的 SHA-256 后使用私有副本。无需 npm。Windows 使用系统 PowerShell 和任务计划程序，macOS 和 Linux 在缺少 Node 时需要 curl、tar 和 SHA-256 工具。
 
-安装器只读 Strata 配置以检查是否已设置密钥，不复制密钥。默认在 Windows 的 `%LOCALAPPDATA%\StrataChatBridge` 或 macOS / Linux 的 `~/.stratachat-bridge` 保存程序、配置和本地数据。自动识别优先使用 Tailscale CLI，也可指定环境变量。不会自动更改防火墙或打开公网端口。
+安装器只读 Strata 配置以检查是否已设置密钥，不复制密钥。默认在 Windows 的 `%LOCALAPPDATA%\TapMyAIBridge` 或 macOS / Linux 的 `~/.tapmyai-bridge` 保存程序、配置和本地数据。自动识别优先使用 Tailscale CLI，也可指定环境变量。不会自动更改防火墙或打开公网端口。
 
 ## 权限与数据
 
@@ -41,7 +43,9 @@ Bridge 依赖 Strata 的本机控制接口和 `~/.strata/data/state.json` 中的
 
 安装器的状态检查不会发送 API Key，会核对 Bridge 是否要求认证。最终以手机上的网络诊断为准。卸载保留配置、缓存和记录，确认不再需要后可手动移除安装目录。Linux 没有 systemd 用户会话时可自行安装 Node.js 22+，设置 `STRATA_BRIDGE_HOST` 后在解压目录用 `node bridge.mjs` 前台运行。
 
-**从旧版 Windows 迁移**　请暂停并注销旧的同名计划任务，结束该目录运行的 watchdog 和 Bridge 进程。只处理旧版 Bridge，保留 Strata 和其他 Node 进程。若旧目录与新安装路径相同，先移到其他位置备份。新安装器不会覆盖旧版任务或接管无标记的目录。旧记录保留在原目录，不会自动搬迁。
+**从 v1.6.0 升级**　原名为 StrataChatBridge。直接运行新安装器即可沿用旧版的 `%LOCALAPPDATA%\StrataChatBridge` 或 `~/.stratachat-bridge` 目录、配置与启动项。若新旧目录同时存在，请先备份并检查两份数据，再保留需要的目录。
+
+**从 v1.5 及更早的 Windows 版迁移**　请暂停并注销旧的 `StrataChatBridge` 计划任务，结束该目录运行的 watchdog 和 Bridge 进程。只处理旧版 Bridge，保留 Strata 和其他 Node 进程。若旧目录与新安装路径相同，先移到其他位置备份。新安装器不会覆盖旧版任务或接管无标记的目录。旧记录保留在原目录，不会自动搬迁。
 
 ## 端口与地址
 
@@ -59,13 +63,13 @@ Bridge 依赖 Strata 的本机控制接口和 `~/.strata/data/state.json` 中的
 
 ## 资料目录
 
-可新建一个专用目录，如 `D:\SharedWithStrataChat`，将愿意导入手机的文件复制进去，再设置 `STRATA_LIBRARY_DIR`。持有本机 API Key 且能连上 Bridge 的客户端可以读取此目录中支持的文件。不要指定个人主目录、整个项目目录或包含密钥的目录。
+可新建一个专用目录，如 `D:\SharedWithTapMyAI`，将愿意导入手机的文件复制进去，再设置 `STRATA_LIBRARY_DIR`。持有本机 API Key 且能连上 Bridge 的客户端可以读取此目录中支持的文件。不要指定个人主目录、整个项目目录或包含密钥的目录。
 
 默认只列出目录第一层的常规文件，跳过点号或波浪号开头的文件、符号链接和硬链接。若希望同时导入子目录，可将 Windows 用户环境变量 `STRATA_LIBRARY_RECURSIVE` 设为 `1` 并重新启动 Bridge，最多进入 8 层。启用前请确认子目录的内容也适合分享给持有此密钥的客户端。
 
 支持 PDF、DOCX、TXT、Markdown、Swift、Python、JavaScript 等，以及 JPEG、PNG、HEIC、WebP 图片。单个文件最大 20 MB，提取正文最多 200 KB。扫描 PDF 的无文字页和图片由手机执行 OCR。目录只读，手机不会更改电脑文件。
 
-在「工作台 → 知识库 → StrataChatBridge」选择个别文件，或开启「跟踪电脑目录」导入整个目录。客户端按来源、相对文件名和版本比对，未变化的文件只查清单。电脑移除的文件仍可在手机查看，默认不再参与搜索。更改共享根目录后需重新确认跟踪。取消 `STRATA_LIBRARY_DIR` 并重启 Bridge 可停止共享。
+在「工作台 → 知识库 → TapMyAI Bridge」选择个别文件，或开启「跟踪电脑目录」导入整个目录。客户端按来源、相对文件名和版本比对，未变化的文件只查清单。电脑移除的文件仍可在手机查看，默认不再参与搜索。更改共享根目录后需重新确认跟踪。取消 `STRATA_LIBRARY_DIR` 并重启 Bridge 可停止共享。
 
 ## 后台任务回执
 

@@ -4,7 +4,26 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { configuration, pickAddress, serviceFile } from './setup.mjs';
+import { configuration, pickAddress, serviceFile, installIdentity } from './setup.mjs';
+
+test('New installs use TapMyAI and upgrades preserve the managed service and data', () => {
+  for (const windows of [true, false]) {
+    const base = tmpdir();
+    const fresh = installIdentity(base, windows, () => false);
+    assert.equal(fresh.dir, join(base, windows ? 'TapMyAIBridge' : '.tapmyai-bridge'));
+    assert.equal(fresh.label, 'io.github.jimmylu69.tapmyaibridge');
+    assert.equal(fresh.linuxUnit, 'tapmyai-bridge.service');
+    assert.equal(fresh.name, 'TapMyAIBridge');
+    const old = join(base, windows ? 'StrataChatBridge' : '.stratachat-bridge');
+    const upgrade = installIdentity(base, windows, path => path === old);
+    assert.equal(upgrade.dir, old);
+    assert.equal(upgrade.marker, 'StrataChatBridge managed install v1');
+    assert.equal(upgrade.name, 'StrataChatBridge');
+    assert.equal(upgrade.label, 'io.github.jimmylu69.stratachatbridge');
+    assert.equal(upgrade.linuxUnit, 'stratachat-bridge.service');
+    assert.throws(() => installIdentity(base, windows, () => true), /duplicate/);
+  }
+});
 
 test('Detect local Tailscale only, not arbitrary carrier addresses', () => {
   const interfaces = {Ethernet:[{address:'100.64.0.9'}], tailscale0:[{address:'100.127.255.10'}]};
@@ -60,6 +79,7 @@ test('Check mode handles spaces, missing credentials and loopback without instal
   assert(result.stdout.includes('127.0.0.1:47835'));
   assert(!result.stdout.includes('fixture-value'));
   assert(!existsSync(join(root,'.stratachat-bridge')) && !existsSync(join(root,'StrataChatBridge')));
+  assert(!existsSync(join(root,'.tapmyai-bridge')) && !existsSync(join(root,'TapMyAIBridge')));
 });
 
 test('Bridge refuses an unconfigured or non-private listener', () => {

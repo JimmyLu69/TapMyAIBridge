@@ -1,5 +1,5 @@
-// StrataChat bridge: a small Tailscale-only door to the local Strata app.
-// Lets the StrataChat iPhone/iPad app load/unload models and sync chats. No dependencies; runs on Strata's bundled Node.
+// TapMyAI Bridge connects the iOS app to Strata over Tailscale.
+// Keep the original stratachat wire keys and history names for existing desktop sessions.
 // The API key is Strata's own: it is read from Strata's state file on every request, compared in constant time, never logged.
 import http from 'node:http';
 import os from 'node:os';
@@ -11,7 +11,7 @@ import { open, readdir, realpath, lstat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 import { ComputerTasks, machine } from './tasks.mjs';
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 const DIR = dirname(fileURLToPath(import.meta.url));
 process.umask(0o077);
 const CONFIG = join(DIR, 'bridge-config.json');
