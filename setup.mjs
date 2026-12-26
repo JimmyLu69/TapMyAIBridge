@@ -1,0 +1,269 @@
+// The installer runs locally as the signed-in desktop user. No npm packages.
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync, lstatSync } from 'node:fs';
+import { isIPv4, createConnection } from 'node:net';
+import { homedir, networkInterfaces } from 'node:os';
+import { dirname, join, resolve, isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as wait } from 'node:timers/promises';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const me = process.platform;
+const home = homedir();
+const dir = me === 'win32' ? join(process.env.LOCALAPPDATA, 'StrataChatBridge') : join(home, '.stratachat-bridge');
+const configFile = join(dir, 'bridge-config.json');
+const label = 'io.github.jimmylu69.stratachatbridge';
+const linuxUnit = 'stratachat-bridge.service';
+const marker = 'StrataChatBridge managed install v1';
+const portDefaults = {STRATA_PORT:'47831', STRATA_API_PORT:'47832', STRATA_BRIDGE_PORT:'47835'};
+
+export function tailAddress(value) {
+  if (!value || !isIPv4(value)) return false;
+  const [a, b] = value.split('.').map(Number);
+  return a === 100 && b >= 64 && b <= 127;
+}
+
+export function pickAddress(explicit, cli, interfaces) {
+  const local = Object.values(interfaces).flat().map(a => a.address);
+  if (explicit === '127.0.0.1') return explicit;
+  if (explicit) {
+    if (!tailAddress(explicit) || !local.includes(explicit)) throw new Error('Invalid or unavailable STRATA_BRIDGE_HOST.');
+    return explicit;
+  }
+  if (tailAddress(cli) && local.includes(cli)) return cli;
+  const matches = Object.entries(interfaces).filter(([name]) => /^tailscale/i.test(name))
+    .flatMap(([, entries]) => entries.map(e => e.address)).filter(tailAddress);
+  if (matches.length === 1) return matches[0];
+  throw new Error('Connect Tailscale first. If its CLI is not available, set STRATA_BRIDGE_HOST to this computer’s Tailscale IPv4.');
+}
+
+function tailscaleIP() {
+  const candidates = me === 'win32' ? [join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe')] :
+    ['/Applications/Tailscale.app/Contents/MacOS/Tailscale', '/opt/homebrew/bin/tailscale',
+     '/usr/local/bin/tailscale', '/usr/bin/tailscale', '/snap/bin/tailscale'];
+  for (const file of candidates) {
+    if (!existsSync(file)) continue;
+    const r = spawnSync(file, ['ip','-4'], {encoding:'utf8', timeout:4000, env:{...process.env, TAILSCALE_BE_CLI:'1'}});
+    if (!r.status && tailAddress(r.stdout?.trim())) return r.stdout.trim();
+  }
+  return '';
+}
+
+export function configuration(env, old, host, userHome) {
+  const config = {STRATA_BRIDGE_HOST:host};
+  for (const [key, fallback] of Object.entries(portDefaults)) {
+    const value = env[key] ?? old[key] ?? fallback;
+    if (!/^\d{1,5}$/.test(value) || +value < 1 || +value > 65535) throw new Error('Bad port: ' + key);
+    config[key] = String(+value);
+  }
+  if (new Set(Object.keys(portDefaults).map(k => config[k])).size !== 3) throw new Error('Ports must be distinct.');
+  config.STRATA_HOME = env.STRATA_HOME || old.STRATA_HOME || join(userHome, '.strata');
+  if (!isAbsolute(config.STRATA_HOME)) throw new Error('STRATA_HOME must be absolute.');
+  config.STRATA_API_HOST = env.STRATA_API_HOST || old.STRATA_API_HOST || '127.0.0.1';
+  if (config.STRATA_API_HOST !== host && config.STRATA_API_HOST !== '127.0.0.1') {
+    throw new Error('STRATA_API_HOST must be loopback or this computer’s Tailscale IPv4.');
+  }
+  const library = env.STRATA_LIBRARY_DIR ?? old.STRATA_LIBRARY_DIR;
+  if (library) {
+    if (!isAbsolute(library) || resolve(library) === userHome || dirname(resolve(library)) === resolve(library) ||
+        !lstatSync(library).isDirectory()) throw new Error('Choose a dedicated STRATA_LIBRARY_DIR.');
+    config.STRATA_LIBRARY_DIR = library;
+    config.STRATA_LIBRARY_RECURSIVE = (env.STRATA_LIBRARY_RECURSIVE ?? old.STRATA_LIBRARY_RECURSIVE) === '1' ? '1' : '0';
+  }
+  return config;
+}
+
+function command(file, args, env = {}) {
+  const result = spawnSync(file, args, {encoding:'utf8', timeout:30000, env:{ ...process.env, ...env }});
+  if (result.error || result.status !== 0) {
+    throw new Error(file + ': ' + (result.error?.message || result.stderr.trim() || 'service command failed'));
+  }
+  return result.stdout.trim();
+}
+
+function write(path, bytes, mode = 0o600) {
+  mkdirSync(dirname(path), {recursive:true,mode:0o700});
+  const tmp = path + '.' + process.pid + '.tmp';
+  writeFileSync(tmp, bytes, {mode,flag:'wx'});
+  renameSync(tmp, path);
+}
+
+export function serviceFile(platform, node, script) {
+  if (/[\r\n\0]/.test(node + script)) throw new Error('Invalid path.');
+  if (platform === 'darwin') {
+    const escape = s => s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<!-- ' + marker + ' -->\n' +
+      '<plist version="1.0"><dict><key>Label</key><string>' + label + '</string>\n' +
+      '<key>ProgramArguments</key><array><string>' + escape(node) + '</string><string>' + escape(script) + '</string></array>\n' +
+      '<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>15</integer></dict></plist>\n';
+  }
+  const quote = s => '"' + s.replaceAll('\\','\\\\').replaceAll('"','\\"').replaceAll('%','%%').replaceAll('$','$$$$') + '"';
+  return '# ' + marker + '\n[Unit]\nDescription=StrataChatBridge\n[Service]\nExecStart=' + quote(node) + ' ' + quote(script) +
+    '\nRestart=on-failure\nRestartSec=10s\nUMask=0077\nNoNewPrivileges=true\n[Install]\nWantedBy=default.target\n';
+}
+
+function windows(action, node, script) {
+  const ps = String.raw`
+$ErrorActionPreference = 'Stop'
+$name = 'StrataChatBridge'
+$current = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
+if ($current -and $current.Description -ne $env:BRIDGE_MARKER) {
+  throw 'An older or unrelated StrataChatBridge task exists. Stop and unregister it before migrating.'
+}
+if ($env:BRIDGE_ACTION -eq 'check') { return }
+if ($current) {
+  Stop-ScheduledTask -InputObject $current
+  if ($env:BRIDGE_ACTION -eq 'uninstall') {
+    Unregister-ScheduledTask -InputObject $current -Confirm:$false
+  }
+}
+if ($env:BRIDGE_ACTION -ne 'install') { return }
+$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+$action = New-ScheduledTaskAction -Execute $env:BRIDGE_NODE -Argument ('"' + $env:BRIDGE_SCRIPT + '"') -WorkingDirectory (Split-Path $env:BRIDGE_SCRIPT)
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 20 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+Register-ScheduledTask -TaskName $name -Description $env:BRIDGE_MARKER -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
+Start-ScheduledTask -TaskName $name
+`;
+  command(join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),
+    ['-NoProfile','-NonInteractive','-Command',ps],
+    { BRIDGE_ACTION:action, BRIDGE_NODE:node, BRIDGE_SCRIPT:script, BRIDGE_MARKER:marker });
+}
+
+function service(action, node) {
+  const script = join(dir,'bridge.mjs');
+  if (me === 'win32') return windows(action, node, script);
+  const mac = me === 'darwin';
+  const path = mac ? join(home,'Library','LaunchAgents',label+'.plist') :
+    join(process.env.XDG_CONFIG_HOME || join(home,'.config'),'systemd','user',linuxUnit);
+  const installed = existsSync(path);
+  if (installed && !readFileSync(path,'utf8').includes(marker)) throw new Error('Refusing to replace ' + path);
+  const domain = mac ? 'gui/' + process.getuid() : '';
+  const manager = (...args) => mac ? command('/bin/launchctl', args) : command('systemctl',['--user',...args]);
+  if (action === 'check') {
+    if (mac) manager('print',domain);
+    else manager('show','--property=Version');
+    return;
+  }
+  if (installed && action !== 'install') {
+    if (mac) {
+      const active = spawnSync('/bin/launchctl',['print', domain+'/'+label],{stdio:'ignore'}).status === 0;
+      if (active) manager('bootout',domain+'/'+label);
+    } else if (action === 'uninstall') manager('disable','--now',linuxUnit);
+    else manager('stop',linuxUnit);
+    if (action === 'uninstall') {
+      unlinkSync(path);
+      if (!mac) manager('daemon-reload');
+    }
+  }
+  if (action !== 'install') return;
+  write(path, serviceFile(me, node, script));
+  if (mac) manager('bootstrap',domain,path);
+  else {
+    manager('daemon-reload');
+    manager('enable','--now',linuxUnit);
+  }
+}
+
+function listening(host, port) {
+  return new Promise(done => {
+    const socket = createConnection({host,port:+port,timeout:1200});
+    function finish(value) { socket.destroy(); done(value); }
+    socket.on('connect', () => finish(true)).on('error', () => finish(false)).on('timeout', () => finish(false));
+  });
+}
+
+export async function health(config) {
+  const base = 'http://' + config.STRATA_BRIDGE_HOST + ':' + config.STRATA_BRIDGE_PORT;
+  // Probe without an API key. Never hand a credential to an unknown listener.
+  const response = await fetch(base+'/bridge/health',{redirect:'error',signal:AbortSignal.timeout(2500)});
+  const result = await response.json();
+  if (response.status !== 401 || result.code !== 'bad-key') throw new Error('Unexpected reply: ' + response.status + '. Check Strata and its API key.');
+  return base;
+}
+
+function show(config) {
+  console.log('Bridge: http://' + config.STRATA_BRIDGE_HOST + ':' + config.STRATA_BRIDGE_PORT);
+  console.log('App Base URL: http://' + config.STRATA_BRIDGE_HOST + ':' + config.STRATA_API_PORT + '/v1');
+  console.log('In StrataChat, use the Strata API key and run Network Diagnostics.');
+}
+
+const source = ['bridge.mjs','tasks.mjs','setup.mjs','LICENSE'];
+async function main() {
+  const [action = 'install', runtime] = process.argv.slice(2);
+  if (!['install','uninstall','status','check','help'].includes(action)) throw new Error('Use install, status, check, uninstall or help.');
+  if (action === 'help') { console.log('StrataChatBridge | install | check | status | uninstall'); return; }
+  if (!['darwin','linux','win32'].includes(me)) throw new Error('Unsupported platform.');
+  if (Number(process.versions.node.split('.')[0]) < 22) throw new Error('Node.js 22+ required.');
+  process.umask(0o077);
+  if (existsSync(dir) && !lstatSync(dir).isDirectory()) throw new Error('Not a private directory: ' + dir);
+  const managed = join(dir,'.managed');
+  const installed = existsSync(managed) && readFileSync(managed,'utf8') === marker;
+  if (!installed && existsSync(dir)) throw new Error('Existing unmanaged directory. Back it up and move it first: ' + dir);
+  if (action === 'uninstall') {
+    if (!installed) return console.log('Not installed.');
+    service('uninstall',process.execPath);
+    for (const name of [...source, 'node','node.exe']) {
+      const path = join(dir,name);
+      if (existsSync(path) && path !== process.execPath) unlinkSync(path);
+    }
+    console.log('Service removed. Configuration, logs and data retained in ' + dir);
+    return;
+  }
+  const old = existsSync(configFile) ? JSON.parse(readFileSync(configFile,'utf8')) : {};
+  if (action === 'status') {
+    if (!installed) throw new Error('Not installed.');
+    await health(old);
+    show(old);
+    return;
+  }
+  const env = process.env;
+  const host = pickAddress(env.STRATA_BRIDGE_HOST, env.STRATA_BRIDGE_HOST ? '' : tailscaleIP(), networkInterfaces());
+  const config = configuration(env, old, host, home);
+  let configured = false;
+  try {
+    const state = JSON.parse(readFileSync(join(config.STRATA_HOME,'data','state.json'),'utf8'));
+    configured = typeof state.serving?.apiKey === 'string' && !!state.serving.apiKey.trim();
+  } catch { /* fail without echoing settings */ }
+  if (!configured) throw new Error('Start Strata, create an API key and check STRATA_HOME (expected data/state.json).');
+  if (!env.STRATA_API_HOST && !old.STRATA_API_HOST && host !== '127.0.0.1' &&
+      !await listening('127.0.0.1',config.STRATA_API_PORT) && await listening(host,config.STRATA_API_PORT)) {
+    config.STRATA_API_HOST = host;
+  }
+  if (!await listening(host,config.STRATA_API_PORT)) {
+    console.warn('Strata API is not reachable at this address yet. Enable API sharing on the Tailscale address in Strata.');
+  }
+  if (action === 'check') { show(config); return; }
+  if (process.getuid?.() === 0) throw new Error('Run as your desktop user, without sudo.');
+  for (const name of source) {
+    if (!lstatSync(join(here,name)).isFile()) throw new Error('Missing file: ' + name);
+    if (name.endsWith('.mjs')) command(process.execPath,['--check',join(here,name)]);
+  }
+  const binary = me === 'win32' ? 'node.exe' : 'node';
+  const node = runtime === '--private-node' ? join(dir,binary) : process.execPath;
+  service('check',node);
+  if (installed) service('stop',node);
+  for (let n = 0; n < 20 && await listening(host,config.STRATA_BRIDGE_PORT); n++) await wait(200);
+  if (await listening(host,config.STRATA_BRIDGE_PORT)) throw new Error('Port already in use. Stop the previous Bridge first.');
+  mkdirSync(dir,{recursive:true,mode:0o700});
+  write(managed,marker);
+  if (runtime === '--private-node' && process.execPath !== node) write(node,readFileSync(process.execPath),0o700);
+  for (const name of source) write(join(dir,name),readFileSync(join(here,name)));
+  write(configFile,JSON.stringify(config,null,2)+'\n');
+  service('install',node);
+  let failure;
+  for (let n = 0; n < 30; n++) {
+    try {
+      await health(config);
+      console.log('StrataChatBridge installed for your user. Data: ' + dir);
+      show(config);
+      return;
+    } catch (e) { failure = e; await wait(500); }
+  }
+  throw new Error('Service registered but check failed: ' + failure.message + '. Check ' + join(dir,'bridge.log'));
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch(e => { console.error('StrataChatBridge: ' + e.message); process.exitCode = 1; });
+}

@@ -1,0 +1,26 @@
+name: Desktop compatibility
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test setup.test.mjs tasks.test.mjs
+      - if: runner.os == 'Windows'
+        run: .\Install-Windows.cmd help
+      - if: runner.os != 'Windows'
+        run: sh install.sh help
+      - run: python3 package.py
+        if: runner.os == 'Linux'

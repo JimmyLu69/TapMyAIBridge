@@ -1,0 +1,19 @@
+# Allow only distributable code. Never commit local Strata data or build products.
+*
+!/.gitignore
+!/.gitattributes
+!/.github/
+!/.github/workflows/
+!/.github/workflows/test.yml
+!/LICENSE
+!/README.md
+!/bridge.mjs
+!/tasks.mjs
+!/tasks.test.mjs
+!/setup.mjs
+!/setup.test.mjs
+!/simulator-fixture.mjs
+!/Install-Windows.cmd
+!/Install-macOS.command
+!/install.sh
+!/package.py
