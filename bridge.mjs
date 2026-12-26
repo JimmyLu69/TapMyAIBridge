@@ -6,7 +6,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import os from 'node:os';
 import { isIPv4 } from 'node:net';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { open, readdir, realpath, lstat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { ComputerQueue, ComputerTasks, machine } from './tasks.mjs';
 import { services, settingsForLocal, localServices, localStatus, forward } from './local.mjs';
 import { redeemPairing } from './pairing.mjs';
-const VERSION = '2.0.1';
+const VERSION = '2.0.2';
 const DIR = dirname(fileURLToPath(import.meta.url));
 process.umask(0o077);
 const CONFIG = join(DIR, 'bridge-config.json');
@@ -270,23 +270,45 @@ async function pictureFile(chatId, name) {
     return { bytes: readFileSync(real), type: MIME[name.split('.').pop()] };
   } catch { throw new Fail(404, 'no-image', 'No such picture.'); }
 }
-const putAway = file => { try { mkdirSync(OLD_IMAGES, { recursive: true }); copyFileSync(file, join(OLD_IMAGES, basename(file))); unlinkSync(file); } catch { /* left */ } };
+function putAway(file) {
+  try {
+    if (!lstatSync(file).isFile()) return;
+    mkdirSync(OLD_IMAGES, { recursive: true });
+    copyFileSync(file, join(OLD_IMAGES, basename(file)));
+    unlinkSync(file);
+  } catch { /* leave the original in place for a later cleanup */ }
+}
 async function dropPictures(chatId) {
-  for (const x of indexOf(chatId)) putAway(join(IMAGES, chatId, x.id + '.' + x.ext));
-  rmSync(join(IMAGES, chatId), { recursive: true, force: true });
+  const folder = join(IMAGES,chatId);
+  if (existsSync(folder) && lstatSync(folder).isDirectory()) {
+    for (const x of indexOf(chatId)) {
+      if (UPLOAD.test(str(x?.id)) && Object.hasOwn(MIME,str(x?.ext))) putAway(join(folder,x.id + '.' + x.ext));
+    }
+    // If copying a file failed or this directory contains anything unexpected,
+    // preserve it, including its index, instead of recursively removing it.
+    if (readdirSync(folder).every(name => name === 'index.json')) {
+      if (existsSync(join(folder,'index.json'))) unlinkSync(join(folder,'index.json'));
+      rmdirSync(folder);
+    }
+  }
   const dir = await attachmentsDir();
   if (existsSync(dir)) for (const f of readdirSync(dir)) if (PHONE_FILE.exec(f)?.[1] === chatId) putAway(join(dir, f));
   try { unlinkSync(join(dir, historyName(chatId))); } catch { /* none */ }
 }
 // Chats deleted in Strata's window leave their pictures behind.
 async function tidyPictures() {
-  const l = await strata('GET', '/api/chats');
-  if (!l.chats?.length || l.damaged?.length || l.newer?.length) return;
-  const alive = new Set(l.chats.map(c => c.id)), dir = await attachmentsDir(), gone = new Set();
+  const {ids:alive,unreadable} = await chatDirectory();
+  if (!alive.size || unreadable.size) return;
+  const dir = await attachmentsDir(), gone = new Set();
   const old = file => { try { return Date.now() - statSync(file).mtimeMs > 3600_000; } catch { return false; } };
   if (existsSync(IMAGES)) for (const id of readdirSync(IMAGES)) if (CHAT_ID.test(id) && !alive.has(id) && old(join(IMAGES, id, 'index.json'))) gone.add(id);
   if (existsSync(dir)) for (const f of readdirSync(dir)) { const id = PHONE_FILE.exec(f)?.[1]; if (id && !alive.has(id) && old(join(dir, f))) gone.add(id); }
-  for (const id of gone) await dropPictures(id);
+  for (const id of gone) await serial(id, async () => {
+    try { await readSyncedChat(id); }
+    catch (error) {
+      if (error.status === 404 && error.code === 'no-chat') await dropPictures(id);
+    }
+  });
   if (existsSync(OLD_IMAGES)) for (const f of readdirSync(OLD_IMAGES)) { const p = join(OLD_IMAGES, f); if (Date.now() - statSync(p).mtimeMs > 30 * 86400_000) unlinkSync(p); }
 }
 
@@ -331,9 +353,13 @@ async function renameFolder(id, body) {
 /** Takes the folder off Strata's list, as Strata does. Its chats go back to the default list; files on the disk stay. */
 async function deleteFolder(id) {
   const { list, folder } = await knownFolder(id), inside = [];
-  for (const c of (await listChats()).chats) if (c.folderId === id) inside.push(c.id);
+  const snapshot = await listChats();
+  if (snapshot.unreadable.length) throw unverifiedChat();
+  for (const c of snapshot.chats) if (c.folderId === id) inside.push(c.id);
   for (const c of inside) { const e = await readChatOrNull(c); if (e) await refuseBusyChat(c, e.session); }
   for (const c of inside) await moveChat(c, null);
+  const check = await listChats();
+  if (check.unreadable.length || check.chats.some(c => c.folderId === id)) throw unverifiedChat();
   await strata('DELETE', '/api/workspaces/' + id);
   try { if (dirname(folder.path) === join(dirname(list[0].path), 'Folders') && !readdirSync(folder.path).length) rmdirSync(folder.path); } catch { /* an empty folder may stay */ }
   log('removed folder ' + id + ', moved ' + inside.length + ' chats out');
@@ -351,7 +377,7 @@ function moveChat(id, folderId) {
       const check = await readChatOrNull(id);
       if (check?.rev !== envelope.rev) { if (attempt < 4) continue; throw new Fail(409, 'chat-busy', 'This chat is changing on the computer.'); }
       const saved = await strata('PUT', chatPath(id), { body: JSON.stringify({ ...envelope.session, workspace: target.path }), headers: { 'x-strata-base-rev': String(envelope.rev) }, timeout: 60000 });
-      counts.delete(id);
+      confirmWrite(id, saved, envelope.rev);
       log('moved chat ' + id + ' rev ' + saved.rev);
       return { id, rev: saved.rev, folderId };
     }
@@ -398,23 +424,80 @@ function chatView(envelope) {
   return { id: s.id, rev: Number(envelope.rev) || 0, title: str(s.title), preferences: prefsOf(s), defaultTitle: s.defaultTitle === true, createdAt: str(s.createdAt), updatedAt: str(s.updatedAt), fromPhone: s.stratachat?.origin === 'phone', messages };
 }
 const chatPath = id => '/api/chats/' + encodeURIComponent(id);
-const readChat = id => strata('GET', chatPath(id), { timeout: 60000 });
+const unverifiedChat = () => new Fail(502,'chat-unverified','Could not verify the chat. Check Strata and sync again.');
+async function readChat(id) {
+  const row = await strata('GET', chatPath(id), { timeout: 60000 });
+  if (row?.session?.id !== id || !Array.isArray(row.session.messages) ||
+      !Number.isSafeInteger(row.rev) || row.rev < 0) throw unverifiedChat();
+  const seen = new Set();
+  for (const message of row.session.messages) {
+    if (!message || typeof message !== 'object') throw unverifiedChat();
+    if (message.role !== 'user' && message.role !== 'assistant') continue;
+    if (typeof message.id !== 'string' || !message.id || seen.has(message.id) ||
+        (message.content != null && typeof message.content !== 'string')) throw unverifiedChat();
+    seen.add(message.id);
+  }
+  return row;
+}
 async function readChatOrNull(id) { try { return await readChat(id); } catch (e) { if (e.status === 404) return null; throw e; } }
 
-const counts = new Map(); // id -> { rev, count, workspace }
-async function listChats() {
-  const [l, list] = await Promise.all([strata('GET', '/api/chats'), workspaceList()]);
+async function chatDirectory() {
+  const list = await strata('GET', '/api/chats');
   const invalid = () => new Fail(502, 'bad-chat-list', 'Strata returned an incomplete chat list.');
-  if (!Array.isArray(l?.chats) || !Array.isArray(l.damaged ?? []) || !Array.isArray(l.newer ?? [])) throw invalid();
-  const chats = [], seen = new Set(), unreadable = new Set([...(l.damaged ?? []), ...(l.newer ?? [])]);
+  const validID = id => typeof id === 'string' && CHAT_ID.test(id);
+  if (!Array.isArray(list?.chats)) throw invalid();
+  const ids = new Set(), unreadable = new Set();
+  for (const batch of [list.damaged ?? [], list.newer ?? []]) {
+    if (!Array.isArray(batch)) throw invalid();
+    for (const id of batch) {
+      if (!validID(id)) throw invalid();
+      unreadable.add(id);
+    }
+  }
+  for (const chat of list.chats) {
+    if (!validID(chat?.id) || ids.has(chat.id) || !Number.isSafeInteger(chat.rev) || chat.rev < 0) throw invalid();
+    ids.add(chat.id);
+  }
+  return {chats:list.chats,ids,unreadable};
+}
+
+// A 404 on a direct lookup can cause the phone to move its copy to Trash.
+// Verify that Strata really omitted this chat and that individual chat
+// lookups still work before reporting a deletion to any client.
+async function readSyncedChat(id) {
+  const found = await readChatOrNull(id);
+  if (found) return chatView(found);
+  let list;
+  try { list = await chatDirectory(); } catch { throw unverifiedChat(); }
+  if (list.ids.has(id) || list.unreadable.has(id)) throw unverifiedChat();
+  const peer = list.chats.find(chat => !list.unreadable.has(chat.id));
+  if (!peer) throw unverifiedChat();
+  let other;
+  try { other = await readChat(peer.id); } catch { throw unverifiedChat(); }
+  if (other.rev !== peer.rev) throw unverifiedChat();
+  throw new Fail(404,'no-chat','No such chat.');
+}
+
+const counts = new Map(); // id -> { rev, count, workspace }
+function confirmWrite(id, saved, previous = -1) {
+  // An ambiguous reply can still mean the write reached disk. Invalidate the
+  // cache but never let the phone mark its local edits as synced on that basis.
+  counts.delete(id);
+  if (!Number.isSafeInteger(saved?.rev) || saved.rev <= previous || saved.conflict ||
+      (saved.id != null && saved.id !== id)) throw unverifiedChat();
+}
+async function listChats() {
+  const [l, list] = await Promise.all([chatDirectory(), workspaceList()]);
+  const chats = [], unreadable = l.unreadable;
   for (const c of l.chats) {
-    if (typeof c?.id !== 'string' || !CHAT_ID.test(c.id) || seen.has(c.id) || !Number.isSafeInteger(c.rev)) throw invalid();
-    seen.add(c.id);
+    if (unreadable.has(c.id)) continue;
     let known = counts.get(c.id);
     if (!known || known.rev !== c.rev) {
-      const e = await readChatOrNull(c.id);
-      if (!e) { unreadable.add(c.id); continue; }
-      known = { rev: c.rev, count: (e.session?.messages ?? []).length, workspace: str(e.session?.workspace), preferences: prefsOf(e.session) };
+      let e;
+      try { e = await readChatOrNull(c.id); }
+      catch (error) { if (error.code !== 'chat-unverified') throw error; }
+      if (!e || e.rev !== c.rev) { unreadable.add(c.id); continue; }
+      known = { rev: c.rev, count: e.session.messages.length, workspace: str(e.session.workspace), preferences: prefsOf(e.session) };
       counts.set(c.id, known);
     }
     chats.push({ id: c.id, rev: c.rev, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt, messageCount: known.count, folderId: folderIdOf(list, known.workspace), ...(known.preferences ? { preferences: known.preferences } : {}) });
@@ -488,6 +571,12 @@ function writeChat(id, body, { mustCreate = false } = {}) {
     for (let attempt = 0; ; attempt++) {
       const envelope = await readChatOrNull(id), now = new Date().toISOString();
       if (!envelope && !(mustCreate || body.create === true)) throw new Fail(404, 'not-found', 'No such chat.');
+      if (!envelope) {
+        // A lookup failure must never turn an existing chat into an empty
+        // writable session, even when the phone is retrying a creation.
+        const list = await chatDirectory();
+        if (list.ids.has(id) || list.unreadable.has(id)) throw unverifiedChat();
+      }
       // Changing only the mode or thinking level does not touch the messages, so it may happen while the chat answers.
       const prefsOnly = !!prefs && !added.length && !removed.length && !title;
       if (envelope && !prefsOnly) await refuseBusyChat(id, envelope.session);
@@ -506,14 +595,12 @@ function writeChat(id, body, { mustCreate = false } = {}) {
       const stamp = isoOr(body.updatedAt, now);
       const session = { ...base, ...(prefsChanged ? { preferences: { ...oldPrefs, ...prefs } } : {}), ...(renamed ? { title, defaultTitle: false } : {}), messages, ...(changed ? { updatedAt: old && str(old.updatedAt) > stamp ? old.updatedAt : stamp } : {}) };
       // Strata itself does not refuse a stale save, so look once more right before writing.
-      if (envelope) {
-        const check = await readChatOrNull(id);
-        if (check?.rev !== envelope.rev) { if (attempt < 4) continue; throw new Fail(409, 'chat-busy', 'This chat is changing on the computer.'); }
-      }
+      const check = await readChatOrNull(id);
+      if (check?.rev !== envelope?.rev) { if (attempt < 4) continue; throw new Fail(409, 'chat-busy', 'This chat is changing on the computer.'); }
       const saved = await strata('PUT', chatPath(id), { body: JSON.stringify(session), headers: envelope ? { 'x-strata-base-rev': String(envelope.rev) } : {}, timeout: 60000 });
-      counts.delete(id);
+      confirmWrite(id, saved, envelope?.rev);
       if (changed && !agentTurn) await refreshAssistant(id, session).catch(e => log('assistant memory of ' + id + ' not refreshed: ' + String(e?.message).slice(0, 120)));
-      log((old ? 'updated chat ' : 'created chat ') + id + ' rev ' + saved.rev + (saved.conflict ? ' (conflict kept by Strata)' : ''));
+      log((old ? 'updated chat ' : 'created chat ') + id + ' rev ' + saved.rev);
       return { ...chatView({ rev: saved.rev, session }), written: true };
     }
   });
@@ -531,16 +618,18 @@ function deleteChat(id, req) {
   };
   return serial(id, async () => {
     const envelope = await readChatOrNull(id);
-    if (!envelope) return { id, removed: false };
     check(envelope);
     await refuseBusyChat(id, envelope.session);
     backup(envelope);
     check(await readChatOrNull(id));
     const r = await strata('DELETE', chatPath(id), {headers:{'x-strata-base-rev':raw}});
     counts.delete(id);
+    if (r?.removed !== true || (r.id != null && r.id !== id)) {
+      throw new Fail(502,'delete-unverified','Strata did not confirm the deletion. Sync again to check the chat.');
+    }
     await dropPictures(id).catch(() => {});
     log('deleted chat ' + id);
-    return { id, removed: r.removed === true };
+    return { id, removed: true };
   });
 }
 
@@ -631,8 +720,9 @@ async function prepareTurn(id, body, out) {
   if (!envelope) {
     await writeChat(id, { create: true, ...(body.folderId ? { folderId: body.folderId } : {}), ...(body.mode || body.thinking || body.thinkingBudget != null ? { preferences: pickPrefs(body) } : {}) }, { mustCreate: true });
     envelope = await readChatOrNull(id);
+    if (!envelope) throw unverifiedChat();
   }
-  const saved = prefsOf(envelope?.session);
+  const saved = prefsOf(envelope.session);
   if (out.mode === undefined) out.mode = saved.mode;
   if (out.thinking === undefined && saved.thinking) out.thinking = saved.thinking;
   if (out.thinkingBudget === undefined) out.thinkingBudget = saved.thinkingBudget;
@@ -1099,7 +1189,7 @@ async function route(req, method, path, query, key, provider) {
   if (chat) {
     const id = chat[1];
     if (!CHAT_ID.test(id) || RESERVED.has(id.toLowerCase())) throw new Fail(400, 'bad-id', 'That is not a chat id.');
-    if (method === 'GET') return chatView(await readChat(id));
+    if (method === 'GET') return readSyncedChat(id);
     if (method === 'PUT' || method === 'PATCH') return writeChat(id, await readBody(req));
     if (method === 'DELETE') return deleteChat(id, req);
   }

@@ -194,6 +194,20 @@ test('isolated pair, shared queue, context, service permits, multi-engine report
   assert.equal(calls.length,6);
 });
 
+test('download success completes without waiting for the server to disconnect or a new progress line', async t => {
+  const {downloadModel} = await import('./downloads.mjs');
+  const server = http.createServer(async(req,res) => {
+    for await (const _ of req) { /* wait for local request */ }
+    res.write('{"digest":"a","completed":4,"total":5}\r\n{"status":"succ');
+    res.write('ess"}\n');
+  }).listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const events = [];
+  await downloadModel('ollama',server.address().port,'','test',AbortSignal.timeout(1500),p=>events.push(p));
+  assert.deepEqual(events,[{received:4,total:5}]);
+});
+
 test('optional downloads accept only catalog names, aggregate progress and handle interruption', async t => {
   const { validRegistryID, downloadModel } = await import('./downloads.mjs');
   const { ComputerTasks, ComputerQueue } = await import('./tasks.mjs');

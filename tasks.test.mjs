@@ -53,15 +53,89 @@ test('typed reasoning stays separate across split UTF-8 and CRLF, multi-line JSO
   await assert.rejects(collect(new Response('data: {"choices":[{"delta":{"content":"partial"}}]}'), () => {}), /interrupted/);
 });
 
+test('A DONE line finishes a task even if the server keeps the connection open', async () => {
+  let expired = false, timer;
+  const stream = new ReadableStream({start(controller) {
+    controller.enqueue(Buffer.from('data: {"choices":[{"delta":{"content":"final"}}]}\ndata: [DONE]\n'));
+    timer = setTimeout(() => { expired = true; controller.close(); },300);
+  }});
+  let answer = '';
+  try { await collect(new Response(stream), text => { answer += text; }); }
+  finally { clearTimeout(timer); }
+  assert.equal(answer,'final');
+  assert.equal(expired,false);
+});
+
+test('A final JSON event stops immediately and a length limit is not a complete answer', async () => {
+  for (const prefix of ['data: ','']) {
+    let expired = false, timer;
+    const part = {content:[{type:'reasoning_text',reasoning_text:'note'},{type:'text',text:'part'}]};
+    const final = {message:part,done:true,done_reason:'length',eval_count:9};
+    const stream = new ReadableStream({start(controller) {
+      controller.enqueue(Buffer.from(prefix+JSON.stringify(final)+'\n'));
+      timer = setTimeout(() => { expired = true; controller.close(); },400);
+    }});
+    const output = [];
+    try { await collect(new Response(stream), (...row) => output.push(row)); }
+    finally { clearTimeout(timer); }
+    assert.equal(expired,false);
+    assert.deepEqual(output,[['part','note',9,'length']]);
+  }
+  await assert.rejects(collect(Response.json({response:'cut short',done:false}), () => {}), /interrupted/);
+  const output = [];
+  await collect(new Response('data: {"delta":{"content":"A"}}\n\ndata: {"done":true}\n\n'),
+    text => output.push(text));
+  assert.deepEqual(output,['A','']);
+});
+
+test('Tasks keep the same answer and optional reasoning fields as direct chat', async () => {
+  for (const key of ['reasoning_content','reasoning','thinking','analysis','reasoning_text']) {
+    const rows = [
+      {message:{role:'assistant',[key]:'details',content:'A'},done:false},
+      {message:{content:'B'},done:true}
+    ];
+    let answer = '', details = '';
+    await collect(new Response(rows.map(x => JSON.stringify(x)).join('\n')+'\n',
+      {headers:{'content-type':'application/x-ndjson'}}),
+      (text,other) => { answer += text; details += other; });
+    assert.equal(answer,'AB');
+    assert.equal(details,'details');
+  }
+  const event = {choices:[{delta:{reasoning_content:'note',analysis:'note',content:[{type:'analysis',text:'note'},{type:'text',text:'answer'}]}}]};
+  const output = [];
+  await collect(new Response('data: '+JSON.stringify(event)+'\n\ndata: [DONE]\n\n'),
+    (answer,details) => output.push([answer,details]));
+  assert.deepEqual(output,[['answer','note']]);
+  await assert.rejects(collect(new Response('{"response":"partial","done":false}\n'), () => {}),/interrupted/);
+});
+
 test('isolated bridge: auth, disconnect, deduplication, restart, queue, cancellation and cleanup', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'strata-fixture-'));
   let requests = 0, worker, chatList = {chats:[]};
   let rev = 5, editWhileChecking = false, removed = 0;
+  let lookup = 'ok', deletion = {removed:true}, writes = 0, writeResult;
   const local = http.createServer(async (req,res) => {
     let raw = '';
     for await (const part of req) raw += part;
     if (req.url === '/api/workspaces') return res.end(JSON.stringify({workspaces:[]}));
     if (req.url === '/api/chats') return res.end(JSON.stringify(chatList));
+    if (req.url === '/api/agent/chat/forget') return res.end('{}');
+    if (req.url === '/api/chats/s_fixture' && req.method === 'PUT') {
+      writes++;
+      return res.end(JSON.stringify(writeResult ?? {rev:rev+1}));
+    }
+    if (req.url === '/api/chats/s_missing' || (lookup === 'unavailable' && req.url === '/api/chats/s_fixture')) {
+      res.writeHead(404);
+      return res.end('Not found');
+    }
+    if (lookup === 'wrong' && req.url === '/api/chats/s_fixture')
+      return res.end(JSON.stringify({rev,session:{id:'s_other',messages:[]}}));
+    if (lookup === 'truncated' && req.url === '/api/chats/s_fixture')
+      return res.end(JSON.stringify({rev,session:{id:'s_fixture'}}));
+    if (lookup === 'duplicate' && req.url === '/api/chats/s_fixture')
+      return res.end(JSON.stringify({rev,session:{id:'s_fixture',messages:[
+        {id:'same',role:'user',content:'a'}, {id:'same',role:'assistant',content:'b'}
+      ]}}));
     if (req.url === '/api/chat/active') {
       if (editWhileChecking) rev++;
       return res.end('{}');
@@ -71,7 +145,7 @@ test('isolated bridge: auth, disconnect, deduplication, restart, queue, cancella
       assert.equal(req.method,'DELETE');
       assert.equal(req.headers['x-strata-base-rev'],String(rev));
       removed++;
-      return res.end('{"removed":true}');
+      return res.end(JSON.stringify(deletion));
     }
     assert.equal(req.headers.authorization, 'Bearer fixture');
     assert.equal(req.url, '/v1/chat/completions');
@@ -151,7 +225,68 @@ test('isolated bridge: auth, disconnect, deduplication, restart, queue, cancella
   editWhileChecking = false;
   assert.equal((await removeChat(6)).status,200);
   assert.equal(removed,1);
-  for (chatList of [{}, {chats:null}, {chats:[{id:'s_a'}]}]) {
+  const readMissing = () => fetch(path+'chats/s_missing',{headers:auth});
+  for (chatList of [{chats:[]},{chats:[{id:'s_missing',rev:1}]},
+                    {chats:[{id:'s_fixture',rev}],damaged:['s_missing']},
+                    {chats:[{id:'s_fixture',rev}],newer:['s_missing']}]) {
+    const missing = await readMissing();
+    assert.equal(missing.status,502);
+    assert.equal((await missing.json()).code,'chat-unverified');
+  }
+  chatList = {chats:[{id:'s_fixture',rev}]};
+  lookup = 'unavailable';
+  assert.equal((await readMissing()).status,502);
+  assert.equal((await removeChat(rev)).status,409);
+  assert.equal(removed,1);
+  lookup = 'wrong';
+  assert.equal((await readMissing()).status,502);
+  assert.equal((await fetch(path+'chats/s_fixture',{headers:auth})).status,502);
+  const updateChat = () => fetch(path+'chats/s_fixture',{method:'PUT',headers:{
+    ...auth,'X-TapMyAI-Instance':instanceID,'Content-Type':'application/json'
+  },body:JSON.stringify({create:true,title:'Changed'})});
+  for (lookup of ['unavailable','wrong','truncated','duplicate']) {
+    assert.equal((await updateChat()).status,502,lookup);
+    assert.equal(writes,0);
+    if (lookup !== 'unavailable') assert.equal((await removeChat(rev)).status,502);
+  }
+  lookup = 'ok';
+  for (writeResult of [{},{rev:-1},{rev},{rev:rev+1,id:'s_other'},{rev:rev+1,conflict:true}]) {
+    const response = await updateChat();
+    assert.equal(response.status,502,JSON.stringify(writeResult));
+    assert.equal((await response.json()).code,'chat-unverified');
+  }
+  writeResult = {rev:rev+1,id:'s_fixture'};
+  const written = await updateChat();
+  assert.equal(written.status,200);
+  assert.equal((await written.json()).rev,rev+1);
+  const folder = join(dir,'chat-images','s_fixture');
+  const pictureID = randomUUID();
+  const picture = join(folder,pictureID+'.png');
+  const archive = join(dir,'chat-backups','images');
+  mkdirSync(folder,{recursive:true});
+  writeFileSync(join(folder,'index.json'),JSON.stringify([{id:pictureID,ext:'png'}]));
+  writeFileSync(picture,'local picture');
+  for (deletion of [{},{removed:false},{removed:true,id:'s_other'}]) {
+    const response = await removeChat(rev);
+    assert.equal(response.status,502);
+    assert.equal((await response.json()).code,'delete-unverified');
+    assert.equal(readFileSync(picture,'utf8'),'local picture');
+  }
+  assert.equal(removed,4);
+  deletion = {removed:true};
+  writeFileSync(archive,'blocked archive');
+  assert.equal((await removeChat(rev)).status,200);
+  assert.equal(readFileSync(picture,'utf8'),'local picture');
+  rmSync(archive);
+  assert.equal((await removeChat(rev)).status,200);
+  assert.equal(readFileSync(join(archive,pictureID+'.png'),'utf8'),'local picture');
+  assert.throws(() => readFileSync(picture),{code:'ENOENT'});
+  const missing = await readMissing();
+  assert.equal(missing.status,404);
+  assert.equal((await missing.json()).code,'no-chat');
+  assert.equal((await fetch(path+'chats/s_fixture',{headers:auth})).status,200);
+  for (chatList of [{}, {chats:null}, {chats:[{id:'s_a'}]}, {chats:[{id:'s_a',rev:-1}]},
+                    {chats:[],newer:[null]}, {chats:[],damaged:{}}]) {
     const invalid = await fetch(path+'chats',{headers:auth});
     assert.equal(invalid.status,502);
     assert.equal((await invalid.json()).code,'bad-chat-list');

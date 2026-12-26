@@ -13,18 +13,25 @@ Optional, self-hosted companion for TapMyAI on iOS. Connect to Ollama, LM Studio
 ## 一键安装 · Quick install
 
 1. 在电脑启动模型服务和 [Tailscale](https://tailscale.com/download)，让手机加入同一私人网络。如使用 Strata，请开启它的 API 并设置强密钥。通过 Bridge 配对时，模型服务可以只监听本机回环地址。使用其他服务无需安装 Strata。
-2. 在**电脑**上下载对应的 v2.0.1 压缩包，解压后运行。请使用当前桌面用户，无需 sudo。可以先核对 [SHA256SUMS](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v2.0.1/SHA256SUMS) 或检查安装器源码。
-3. 选择实际运行的服务。安装成功后，打开手机「连接设置 → 扫码配对」，核对电脑地址和服务列表，点「添加」。用「网络诊断」分别测试模型 API 和 Bridge。如果手机端还不支持配对，可按下方示例手动添加。
+2. 在**电脑**上下载下表中适合你系统的正式版压缩包，解压后运行。请使用当前桌面用户，无需 sudo。可以先核对 [SHA256SUMS](https://github.com/JimmyLu69/TapMyAIBridge/releases/latest/download/SHA256SUMS) 或检查安装器源码。
+3. 选择实际运行的服务。安装成功后，打开手机「连接设置 → 扫码配对」，核对电脑地址和服务列表，确认无误后点「同意并添加」。用「网络诊断」分别测试模型 API 和 Bridge。如果手机端还不支持配对，可按下方示例手动添加。
 
 | 系统 | 安装包 | 解压后运行 | 登录时启动 |
 | --- | --- | --- | --- |
-| Windows 10/11 | [Windows ZIP](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v2.0.1/TapMyAIBridge-windows.zip) | 双击 `Install-Windows.cmd` | 当前用户计划任务 TapMyAIBridge |
-| macOS | [macOS tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v2.0.1/TapMyAIBridge-macos.tar.gz) | 双击 `Install-macOS.command`，或在解压目录运行 `sh install.sh` | 用户 LaunchAgent |
-| Linux | [Linux tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v2.0.1/TapMyAIBridge-linux.tar.gz) | 在解压目录运行 `sh install.sh` | systemd 用户服务 |
+| Windows 10/11 | [Windows ZIP](https://github.com/JimmyLu69/TapMyAIBridge/releases/latest/download/TapMyAIBridge-windows.zip) | 双击 `Install-Windows.cmd` | 当前用户计划任务 TapMyAIBridge |
+| macOS | [macOS tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/latest/download/TapMyAIBridge-macos.tar.gz) | 双击 `Install-macOS.command`，或在解压目录运行 `sh install.sh` | 用户 LaunchAgent |
+| Linux | [Linux tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/latest/download/TapMyAIBridge-linux.tar.gz) | 在解压目录运行 `sh install.sh` | systemd 用户服务 |
 
 安装包是公开脚本，没有平台代码签名。支持 x64 和 ARM64，Linux 自动下载的运行时面向 glibc 系统。安装器复用可用的 Node.js 22+，找不到时从 [Node.js 官方站](https://nodejs.org/dist/v24.24.0/SHASUMS256.txt) 下载 v24.24.0，核对安装器内置的 SHA-256 后使用私有副本。无需 npm。Windows 使用系统 PowerShell 和任务计划程序，macOS 和 Linux 在缺少 Node 时需要 curl、tar 和 SHA-256 工具。
 
 选择 Strata 时，安装器只读其配置以检查密钥，不复制 Strata 密钥。默认在 Windows 的 `%LOCALAPPDATA%\TapMyAIBridge` 或 macOS / Linux 的 `~/.tapmyai-bridge` 保存程序、配置和本地数据。自动识别优先使用 Tailscale CLI，也可指定环境变量。不会自动更改防火墙或打开公网端口。
+
+**Quick start in English**
+
+1. Start a model server on your computer and connect both devices to your own Tailscale network. For Strata, enable its API and set a key. Direct chat can also work without Bridge.
+2. Download the matching archive above and extract it. Double-click `Install-Windows.cmd` or `Install-macOS.command`. On Linux, open the extracted folder in a terminal and run `sh install.sh`. Use your desktop account without sudo. Choose the running services and confirm their ports.
+3. In TapMyAI, open **Connection settings → Scan to pair**. Check the computer and services before tapping **Agree and add**. The code works once and expires three minutes after creation. In the extracted folder, run `.\Install-Windows.cmd pair` in PowerShell or `sh install.sh pair` on macOS or Linux to replace it. Keep codes, keys, links and screenshots private.
+4. Keep your computer awake for queued tasks. Run `status` with the same launcher to check Bridge. Wait for tasks to finish before updating or uninstalling. Uninstall keeps your settings, keys and local data.
 
 ## 扫码配对
 
@@ -100,7 +107,11 @@ Strata 模式依赖 Strata 的本机控制接口和 `~/.strata/data/state.json` 
 | 检查监听与鉴权要求 | `.\Install-Windows.cmd status` | `sh install.sh status` |
 | 移除服务和程序 | `.\Install-Windows.cmd uninstall` | `sh install.sh uninstall` |
 
-安装器的状态检查不会发送 API Key，会核对 Bridge 是否要求认证。最终以手机上的网络诊断为准。卸载保留配置、缓存和记录，确认不再需要后可手动移除安装目录。Linux 没有 systemd 用户会话时可自行安装 Node.js 22+，设置 `STRATA_BRIDGE_HOST` 后在解压目录用 `node bridge.mjs` 前台运行。
+运行 `check` 只会检查本机配置。安装后用 `status` 检查已选服务是否响应并要求认证，检查时不会发送 API 密钥。如果 Tailscale 地址变了，请重新运行安装程序，再用 TapMyAI 的「网络诊断」检查连接。
+
+卸载保留配置、缓存和记录，确认不再需要后可手动移除安装目录。Linux 没有 systemd 用户会话时可自行安装 Node.js 22+，设置 `STRATA_BRIDGE_HOST` 后在解压目录用 `node bridge.mjs` 前台运行。
+
+如果更新后启动失败，安装程序会尝试恢复之前的程序和配置并检查旧服务。如果提示自动恢复未完成，先保留提示中的 `.update-…` 目录和安装目录，核对 Tailscale 地址、端口和 `bridge.log` 后再重试。不要把配置、日志或密钥发到公开的 Issues。
 
 **从 v1.6.0 升级**　原名为 StrataChatBridge。直接运行新安装器即可沿用旧版的 `%LOCALAPPDATA%\StrataChatBridge` 或 `~/.stratachat-bridge` 目录、配置与启动项。若新旧目录同时存在，请先备份并检查两份数据，再保留需要的目录。
 
@@ -165,7 +176,7 @@ Bridge 2.0.1 与 TapMyAI 1.2 开始，手机先在前台向同一服务申请一
 
 ## 验收与留存
 
-1. 在 App 的「工作台 → 电脑监控」查看 CPU 和内存。GPU 读数依赖可运行的 `nvidia-smi` 和硬件支持，缺失项不显示。模型加载和卸载沿用 Strata 控制接口。
+1. 在 App 的「工作台 → 电脑状态」查看 CPU 和内存。GPU 读数依赖可运行的 `nvidia-smi` 和硬件支持，缺失项不显示。模型加载和卸载沿用 Strata 控制接口。
 2. 先在电脑上加载一个聊天模型。手机从「任务中心」发一个长问题，确认任务已开始，再离开 App 或断开手机网络。电脑会继续生成。重新连接，在任务中心核对原任务的内容和状态。只尝试查询原任务，避免重复提交。
 3. 同时运行 1 个后台任务，另可排队 8 个。普通任务与工作流的起始问题不超过 512000 字节，接力消息最多 512 条、合计不超过 24 MiB。每个推理任务的输出和思考合计上限 2 MiB，运行上限 24 小时。桥接服务重启后，未结束的任务标为中断，不会悄悄重跑。
 4. 电脑的 `task-results` 或 `task-results-<服务标识>` 下保存明文 JSON，包括结果、思考、模型和进度。工作中约每 2 秒落盘。文件不单独保存输入和密钥，模型回复本身仍可能包含敏感内容。结束的任务按最近 100 条和 7 天清理，启动时及运行期间定期检查。可在手机详情页选择两端一起删除。只删除手机记录或移除服务器会保留电脑文件，直至电脑清理。

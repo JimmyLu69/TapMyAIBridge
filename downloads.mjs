@@ -29,12 +29,13 @@ export async function downloadModel(service, port, key, model, signal, progress)
   if (service === 'ollama') {
     const response = await call('/api/pull',{model,stream:true});
     const layers = new Map();
-    let tail = '', done = false;
+    let tail = '';
     function read(line) {
+      if (line.length > 1048576) throw new Error('Invalid progress.');
       if (!line.trim()) return;
       const part = JSON.parse(line);
       if (part?.error) throw new Error('Failed.');
-      if (part?.status === 'success') { done = true; return; }
+      if (part?.status === 'success') return true;
       if (typeof part?.digest === 'string' && part.digest.length <= 128 && count(part.total)) {
         if (layers.size >= 2048 && !layers.has(part.digest)) throw new Error('Too many layers.');
         const previous = layers.get(part.digest);
@@ -45,14 +46,16 @@ export async function downloadModel(service, port, key, model, signal, progress)
       }
     }
     for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-      tail += chunk;
+      let start = 0;
+      for (let end = chunk.indexOf('\n'); end >= 0; end = chunk.indexOf('\n',start)) {
+        if (read(tail + chunk.slice(start,end))) return;
+        tail = '';
+        start = end + 1;
+      }
+      tail += chunk.slice(start);
       if (tail.length > 1048576) throw new Error('Invalid progress.');
-      const lines = tail.split('\n');
-      tail = lines.pop();
-      for (const line of lines) read(line);
     }
-    read(tail);
-    if (!done) throw new Error('Interrupted.');
+    if (!read(tail)) throw new Error('Interrupted.');
     return;
   }
   const start = await (await call('/api/v1/models/download',{model})).json();

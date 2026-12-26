@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
-<title>TapMyAI · TapMyAI support / TapMyAI 使用帮助</title>
+<title>TapMyAI support · 使用帮助</title>
 <link rel="stylesheet" href="../site.css">
 </head>
 <body>
@@ -17,16 +17,16 @@
 <article id="en" lang="en">
 <h1>TapMyAI support</h1>
 <p>TapMyAI for iPhone and iPad connects to an AI service you choose. It requires iOS or iPadOS 17 or later. There is no TapMyAI account or included cloud model subscription.</p>
-<h2>Try it on this device</h2>
-<p>In connection settings, choose the on-device trial. Insert the sample or enter several sentences and tap Send. The outline tool extracts key sentences by rule, works offline and saves ordinary conversations locally. The separate Apple device model requires a compatible device, supported language and an available model.</p>
+<h2>Start without a server</h2>
+<p>In <strong>Connection settings</strong>, tap <strong>Extract key points offline</strong>. Choose <strong>Insert sample</strong> or paste your own text and tap Send. The app selects up to five original sentences on this device. It uses no AI and needs no network. For AI chat, connect a server or use the separate on-device model on supported devices and in supported languages.</p>
 <h2>Connect your model</h2>
 <ol>
-<li>Start a model and enable its API on your computer. Join the same trusted network or connect both devices to your Tailscale network. Check the service is reachable from your device. A loopback address refers to the phone itself.</li>
-<li>Choose Add Server and select Strata, Ollama, LM Studio, or a compatible service. Enter its Base URL and any required API key. Use HTTPS for public addresses. Never expose an unauthenticated model endpoint to the internet.</li>
-<li>Check the listed destinations and allow sending if you trust them. Test the connection, save the server and select an available chat model. Send a short question. Only models that return reasoning will show a separate expandable section.</li>
+<li>Start a chat model and enable its API on your computer. Connect both devices to the same trusted network or to your Tailscale network. Use the computer’s address. On an iPhone or iPad, <code>localhost</code> points to the device itself.</li>
+<li>Under <strong>Add server</strong>, choose Strata, Ollama, LM Studio or OpenAI-compatible. Other services are under <strong>More</strong>. Enter the API base URL and the key if your server requires one. Use HTTPS for public servers. Keep unauthenticated services off the public internet.</li>
+<li>Check the listed destinations. If you trust them, tap <strong>Allow sending</strong> to enable <strong>Test connection</strong>. Test, save, then choose a chat model and send a short question. The expandable reasoning section appears only when the service provides it.</li>
 </ol>
 <h2>When to use Bridge</h2>
-<p>Direct chat works without Bridge. For optional computer tasks, model controls or supported desktop sync, use the <a href="https://github.com/JimmyLu69/TapMyAIBridge/releases/latest">latest Bridge release</a> for macOS, Windows or Linux and follow the <a href="https://github.com/JimmyLu69/TapMyAIBridge#readme">setup guide</a>. Scan the one-use code only from your own computer. It expires in three minutes. Keep the computer awake while it is working.</p>
+<p>For chat you can connect directly. To leave a task running on your computer, check its status or sync supported Strata chats, install the optional <a href="https://github.com/JimmyLu69/TapMyAIBridge/releases/latest">Bridge for macOS, Windows or Linux</a>. Follow the <a href="https://github.com/JimmyLu69/TapMyAIBridge#readme">setup guide</a> on your computer. Connect both devices to your own Tailscale network. With <strong>Scan to pair</strong>, use only the code generated on your own computer. It works once and expires after three minutes. Run <code>pair</code> again if it expires. Keep your computer awake during tasks.</p>
 <h2>Troubleshooting</h2>
 <ul>
 <li>For connection errors, check the URL, port, VPN, local network permission, access grant and computer firewall. If a public URL uses HTTP, switch to HTTPS. Try the server’s final URL directly, since chat and control requests reject redirects. Install Bridge 2.0.1 or later for background status receipts in TapMyAI 1.2.</li>
@@ -43,16 +43,16 @@
 <article id="zh" lang="zh-Hans">
 <h1>TapMyAI 使用帮助</h1>
 <p>TapMyAI 适用于 iOS 或 iPadOS 17 及以上的 iPhone 和 iPad。你可以连接自己选择的 AI 服务。无需 TapMyAI 账号，应用不附赠云端模型订阅。</p>
-<h2>先在本机试用</h2>
-<p>在「连接设置」点「本机体验」，选择「填入示例」或输入几句话，然后发送。工具会按规则摘取要点，离线也能运行，普通会话保存在本机。独立的苹果设备端模型需要硬件、系统、语言都支持，且模型已就绪。</p>
+<h2>还没准备好服务器？</h2>
+<p>打开「连接设置」，点「在本机摘录要点」。选择「填入示例」或粘贴一段文字，再点发送。App 会在这台设备上选出最多 5 句原文，无需联网，也不会调用 AI。想和 AI 聊天，可以连接自己的模型服务。如果设备和语言支持，也可以用「离线聊天」。</p>
 <h2>连接自己的模型</h2>
 <ol>
-<li>在电脑上启动模型和 API 服务。两端接入同一可信网络，或分别登录自己的 Tailscale 网络。确认手机能够访问电脑。手机上的 localhost 指手机本身。</li>
-<li>点「添加服务器」，选择 Strata、Ollama、LM Studio 或其他兼容服务，填写服务的 Base URL 和必要的 API Key。公网地址请用 HTTPS。不要把无认证的模型服务暴露到互联网。</li>
-<li>核对接收方，确认可信后点「允许发送」。测试连接、保存并选择可用的聊天模型，发送一个简短问题。只有服务返回思考内容时，才会出现可折叠的思考区。</li>
+<li>在电脑上启动聊天模型和 API 服务。两台设备连接同一可信网络，或都接入你的 Tailscale 网络。请填电脑的地址，<code>localhost</code> 指的是你手上的 iPhone 或 iPad。</li>
+<li>在「添加服务器」下选择 Strata、Ollama、LM Studio 或「OpenAI 兼容」。其他服务在「更多」里。填写 API 地址，服务要求密钥时再填密钥。公网地址请用 HTTPS。请勿将没有身份验证的模型服务直接开放到公网。</li>
+<li>核对「数据接收方」中的地址。确认可信后点「允许发送」，这时就可以「测试连接」了。测试通过后点「保存」，选一个聊天模型，发个简短问题。如果模型返回了思考内容，回复里会单独显示，可以展开查看。</li>
 </ol>
 <h2>什么时候需要 Bridge</h2>
-<p>普通聊天可以直连。需要电脑后台任务、模型控制或受支持的桌面同步时，可下载适用于 macOS、Windows 或 Linux 的 <a href="https://github.com/JimmyLu69/TapMyAIBridge/releases/latest">新版 Bridge</a>，按<a href="https://github.com/JimmyLu69/TapMyAIBridge#readme">安装指南</a>操作。只扫自己电脑生成的一次性配对码，有效期三分钟。执行任务期间请保持电脑唤醒。</p>
+<p>聊天可以直连。想把任务交给电脑、查看电脑状态，或同步 Strata 对话，再装 Bridge。在电脑上下载适用于 macOS、Windows 或 Linux 的 <a href="https://github.com/JimmyLu69/TapMyAIBridge/releases/latest">Bridge 安装包</a>，按照<a href="https://github.com/JimmyLu69/TapMyAIBridge#readme">安装指南</a>操作。两台设备都要接入你的 Tailscale 网络。「扫码配对」只扫自己电脑上的码。配对码生成后 3 分钟内有效，只能用一次。过期后用 <code>pair</code> 重新生成。任务结束前请让电脑保持唤醒。</p>
 <h2>常见问题</h2>
 <ul>
 <li>连接失败时检查地址、端口、VPN、本地网络权限、发送授权和电脑防火墙。公网 HTTP 地址请改为 HTTPS。聊天与控制请求拒绝重定向，请直接填写最终地址。TapMyAI 1.2 的后台回执需安装 Bridge 2.0.1 或更新版本。</li>

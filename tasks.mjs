@@ -13,7 +13,7 @@ const limit = 2 * 1024 * 1024;
 const ttl = 7 * 86400000;
 const terminal = state => !['queued', 'running'].includes(state);
 const now = () => new Date().toISOString();
-const reasoningKinds = new Set(['reasoning','reasoning_content','thinking','analysis','reasoning_text']);
+const reasoningKinds = new Set(['reasoning_content','reasoning','thinking','analysis','reasoning_text']);
 function value(input) {
   if (typeof input === 'string') return input;
   if (Array.isArray(input)) return input.map(value).join('');
@@ -31,21 +31,40 @@ export async function collect(response, update) {
   function accept(event) {
     if (event.error) throw new Error('upstream');
     const choice = event.choices?.[0];
-    const part = choice?.delta ?? choice?.message ?? event;
+    const envelope = choice ?? event;
+    const part = envelope.delta ?? envelope.message ?? envelope;
     const chunks = Array.isArray(part.content) ? part.content : [part.content];
     let content = '', inline = '';
     for (const item of chunks) {
-      if (reasoningKinds.has(String(item?.type || '').toLowerCase()))
-        inline += value(item.thinking ?? item.reasoning ?? item);
+      const kind = String(item?.type || '').toLowerCase();
+      if (reasoningKinds.has(kind))
+        inline += value(item[kind] ?? item.thinking ?? item.reasoning ?? item);
       else content += value(item);
     }
+    let details = '';
+    for (const field of reasoningKinds) {
+      details = value(part[field]);
+      if (details) break;
+    }
     update(content || value(choice?.text) || value(event.response),
-           value(part.reasoning_content) || value(part.reasoning) || value(part.thinking) || inline,
-           event.usage?.completion_tokens, choice?.finish_reason);
+           details || inline,
+           event.usage?.completion_tokens ?? event.timings?.predicted_n ?? event.eval_count,
+           choice?.finish_reason ?? event.done_reason);
     if (choice?.finish_reason || event.done === true) ended = true;
+    return event.done === true;
   }
-  if (response.headers.get('content-type')?.toLowerCase().includes('application/json')) {
-    accept(await response.json());
+  const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+  if (type === 'application/json') {
+    let text = '', bytes = 0;
+    const decoder = new TextDecoder();
+    for await (const chunk of response.body) {
+      bytes += chunk.byteLength;
+      if (bytes > limit * 4) throw new Error('size');
+      text += decoder.decode(chunk,{stream:true});
+    }
+    const event = JSON.parse(text + decoder.decode());
+    accept(event);
+    if (event.done === false) throw new Error('interrupted');
     return;
   }
   let tail = '', lines = [], length = 0;
@@ -55,26 +74,31 @@ export async function collect(response, update) {
     length = 0;
     if (!data) return false;
     if (data === '[DONE]') return true;
-    accept(JSON.parse(data));
-    return false;
+    return accept(JSON.parse(data));
   }
   function read(line) {
     if (!line) return dispatch();
+    if (line.length > limit) throw new Error('event');
+    if (!lines.length && line.trimStart().startsWith('{')) {
+      const raw = JSON.parse(line);
+      accept(raw);
+      return raw.done === true;
+    }
     if (!line.startsWith('data:')) return false;
     const next = line.slice(5).trimStart();
-    // Tolerate providers that emit one complete JSON object per line without
-    // an empty separator, but preserve legal multi-line JSON in an SSE event.
-    if (lines.length && /^(?:\{|\[DONE\])/.test(next) && /[}\]]$/.test(lines.at(-1).trim())) {
-      const previous = lines.join('\n').trim();
-      let complete = previous === '[DONE]';
-      if (!complete) {
-        try { JSON.parse(previous); complete = true; } catch { /* incomplete multi-line event */ }
-      }
-      if (complete && dispatch()) return true;
-    }
+    if (next === '[DONE]') { if (lines.length) dispatch(); return true; }
     lines.push(next);
     length += next.length;
     if (lines.length > 512 || length > limit) throw new Error('event');
+    // A complete object may be the last line on a long-lived connection.
+    // Only defer parsing when more lines are needed to complete the event.
+    if (next.endsWith('}')) {
+      let event;
+      try { event = JSON.parse(lines.join('\n')); } catch { return false; }
+      lines = [];
+      length = 0;
+      return accept(event);
+    }
     return false;
   }
   let afterCR = false;
@@ -297,6 +321,7 @@ export class ComputerTasks {
       if (this.jobs.get(job.id) === job) {
         try { this.persist(job); } catch { job.state = 'failed'; }
       }
+      try { this.prune(); } catch { /* retry during scheduled cleanup */ }
     }
   }
 
