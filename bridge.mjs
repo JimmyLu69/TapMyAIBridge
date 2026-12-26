@@ -4,14 +4,14 @@
 import http from 'node:http';
 import os from 'node:os';
 import { isIPv4 } from 'node:net';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { open, readdir, realpath, lstat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 import { ComputerTasks, machine } from './tasks.mjs';
-const VERSION = '1.7.0';
+const VERSION = '1.7.1';
 const DIR = dirname(fileURLToPath(import.meta.url));
 process.umask(0o077);
 const CONFIG = join(DIR, 'bridge-config.json');
@@ -84,6 +84,19 @@ async function requireKey(req) {
   if (!(a || b)) throw new Fail(401, 'bad-key', 'Invalid API key');
   return key;
 }
+
+// Bind chat sync to this installation and Strata data directory. Never expose its path.
+function installationID() {
+  const path = join(DIR, '.sync-id');
+  if (!existsSync(path)) {
+    try { writeFileSync(path, randomUUID(), {flag:'wx', mode:0o600}); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
+  const id = readFileSync(path, 'utf8').trim();
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error('Invalid .sync-id. Restore the original file.');
+  return createHash('sha256').update(id).update('\0').update(DATA).digest('hex');
+}
+const instanceID = installationID();
 
 // ---- Strata's local API ----------------------------------------------------
 function strata(method, path, { body, headers = {}, timeout = 30000 } = {}) {
@@ -365,20 +378,23 @@ async function readChatOrNull(id) { try { return await readChat(id); } catch (e)
 const counts = new Map(); // id -> { rev, count, workspace }
 async function listChats() {
   const [l, list] = await Promise.all([strata('GET', '/api/chats'), workspaceList()]);
-  const chats = [];
-  for (const c of l.chats ?? []) {
-    if (!CHAT_ID.test(c.id)) continue;
+  const invalid = () => new Fail(502, 'bad-chat-list', 'Strata returned an incomplete chat list.');
+  if (!Array.isArray(l?.chats) || !Array.isArray(l.damaged ?? []) || !Array.isArray(l.newer ?? [])) throw invalid();
+  const chats = [], seen = new Set(), unreadable = new Set([...(l.damaged ?? []), ...(l.newer ?? [])]);
+  for (const c of l.chats) {
+    if (typeof c?.id !== 'string' || !CHAT_ID.test(c.id) || seen.has(c.id) || !Number.isSafeInteger(c.rev)) throw invalid();
+    seen.add(c.id);
     let known = counts.get(c.id);
     if (!known || known.rev !== c.rev) {
       const e = await readChatOrNull(c.id);
-      if (!e) continue;
+      if (!e) { unreadable.add(c.id); continue; }
       known = { rev: c.rev, count: (e.session?.messages ?? []).length, workspace: str(e.session?.workspace), preferences: prefsOf(e.session) };
       counts.set(c.id, known);
     }
     chats.push({ id: c.id, rev: c.rev, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt, messageCount: known.count, folderId: folderIdOf(list, known.workspace), ...(known.preferences ? { preferences: known.preferences } : {}) });
   }
   // Chats Strata can see but not read. The phone must not take these for deleted ones.
-  return { computer: os.hostname(), folders: folderView(list), chats, unreadable: [...(l.damaged ?? []), ...(l.newer ?? [])] };
+  return { computer: os.hostname(), instanceID, folders: folderView(list), chats, unreadable: [...unreadable] };
 }
 async function refuseBusyChat(id, session) {
   const a = await strata('GET', '/api/chat/active');
@@ -945,6 +961,10 @@ const server = http.createServer(async (req, res) => {
   try {
     if (req.headers.origin !== undefined) throw new Fail(403, 'browser', 'Web pages may not use this bridge.');
     const key = await requireKey(req);
+    const expected = req.headers['x-tapmyai-instance'];
+    if (expected !== undefined && expected !== instanceID) {
+      throw new Fail(409, 'wrong-computer', 'Bridge identity changed. Add a separate server.');
+    }
     const result = await route(req, method, path, new URL(String(req.url ?? '/'), 'http://bridge').searchParams, key);
     if (result instanceof Stream) return await result.run(req, res);
     send(res, 200, result);

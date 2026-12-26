@@ -37,10 +37,12 @@ test('GPU counters, unavailable readings and interrupted SSE', async () => {
 
 test('isolated bridge: auth, disconnect, deduplication, restart, queue, cancellation and cleanup', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'strata-fixture-'));
-  let requests = 0, worker;
+  let requests = 0, worker, chatList = {chats:[]};
   const local = http.createServer(async (req,res) => {
     let raw = '';
     for await (const part of req) raw += part;
+    if (req.url === '/api/workspaces') return res.end(JSON.stringify({workspaces:[]}));
+    if (req.url === '/api/chats') return res.end(JSON.stringify(chatList));
     assert.equal(req.headers.authorization, 'Bearer fixture');
     assert.equal(req.url, '/v1/chat/completions');
     requests++;
@@ -95,7 +97,7 @@ test('isolated bridge: auth, disconnect, deduplication, restart, queue, cancella
   }
   async function start(directory = '', nested = '0') {
     worker = spawn(process.execPath, ['bridge.mjs'], { cwd:dir, env: { ...process.env,
-      STRATA_HOME:dir, STRATA_LIBRARY_DIR:directory, STRATA_LIBRARY_RECURSIVE:nested, STRATA_BRIDGE_PORT:String(port), STRATA_BRIDGE_HOST:'127.0.0.1', STRATA_API_HOST:'127.0.0.1', STRATA_API_PORT:String(local.address().port) } });
+      STRATA_HOME:dir, STRATA_PORT:String(local.address().port), STRATA_LIBRARY_DIR:directory, STRATA_LIBRARY_RECURSIVE:nested, STRATA_BRIDGE_PORT:String(port), STRATA_BRIDGE_HOST:'127.0.0.1', STRATA_API_HOST:'127.0.0.1', STRATA_API_PORT:String(local.address().port) } });
     for (let i=0;i<80;i++) {
       try { if ((await fetch(path + 'machine')).status === 401) return; } catch {}
       await wait(40);
@@ -103,6 +105,18 @@ test('isolated bridge: auth, disconnect, deduplication, restart, queue, cancella
     assert.fail('Bridge did not start');
   }
   await start();
+  const {instanceID} = await call('chats');
+  assert.match(instanceID,/^[0-9a-f]{64}$/);
+  const auth = {Authorization:'Bearer fixture'};
+  const wrong = await fetch(path+'chats/s_fixture',{method:'DELETE',headers:{...auth,'X-TapMyAI-Instance':'different'}});
+  assert.equal(wrong.status,409);
+  assert.equal((await wrong.json()).code,'wrong-computer');
+  for (chatList of [{}, {chats:null}, {chats:[{id:'s_a'}]}]) {
+    const invalid = await fetch(path+'chats',{headers:auth});
+    assert.equal(invalid.status,502);
+    assert.equal((await invalid.json()).code,'bad-chat-list');
+  }
+  chatList = {chats:[]};
   assert.deepEqual(await call('library'), {enabled:false,files:[]});
   const input = { id:randomUUID(), prompt:'unique input string', model:'chat' };
   const job = 'tasks/' + input.id;
@@ -141,6 +155,7 @@ test('isolated bridge: auth, disconnect, deduplication, restart, queue, cancella
   await call('tasks','POST',{ ...input, id:crash, model:'stall' });
   await stop();
   await start(library);
+  assert.equal((await call("chats")).instanceID,instanceID);
   assert.equal((await fetch(path+'library')).status, 401);
   const index = await call('library');
   assert.deepEqual(index.files.map(f => f.name), ['共享.md']);

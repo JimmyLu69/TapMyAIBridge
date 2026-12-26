@@ -11,14 +11,14 @@ Optional, self-hosted companion for TapMyAI on iOS. It connects to a running [St
 ## 一键安装 · Quick install
 
 1. 在同一台电脑上打开 Strata 和 [Tailscale](https://tailscale.com/download)，让手机加入同一个私人网络。在 Strata 开启 API，设置独立的强密钥，确保手机能通过电脑的 Tailscale 地址访问模型 API。
-2. 在**电脑**上下载对应的 v1.7.0 压缩包，解压后运行。请使用当前桌面用户，无需 sudo。可以先核对 [SHA256SUMS](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.7.0/SHA256SUMS) 或检查安装器源码。
+2. 在**电脑**上下载对应的 v1.7.1 压缩包，解压后运行。请使用当前桌面用户，无需 sudo。可以先核对 [SHA256SUMS](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.7.1/SHA256SUMS) 或检查安装器源码。
 3. 将安装器显示的 Base URL 和 Strata 的 API Key 填入 iOS 的「连接设置」，控制地址默认留空。在「网络诊断」检查 API 和 Bridge。连接失败时先确认两端 Tailscale 在线、API 端口正确、Strata 正在运行。
 
 | 系统 | 安装包 | 解压后运行 | 登录时启动 |
 | --- | --- | --- | --- |
-| Windows 10/11 | [Windows ZIP](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.7.0/TapMyAIBridge-windows.zip) | 双击 `Install-Windows.cmd` | 当前用户计划任务 TapMyAIBridge |
-| macOS | [macOS tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.7.0/TapMyAIBridge-macos.tar.gz) | 双击 `Install-macOS.command`，或在解压目录运行 `sh install.sh` | 用户 LaunchAgent |
-| Linux | [Linux tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.7.0/TapMyAIBridge-linux.tar.gz) | 在解压目录运行 `sh install.sh` | systemd 用户服务 |
+| Windows 10/11 | [Windows ZIP](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.7.1/TapMyAIBridge-windows.zip) | 双击 `Install-Windows.cmd` | 当前用户计划任务 TapMyAIBridge |
+| macOS | [macOS tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.7.1/TapMyAIBridge-macos.tar.gz) | 双击 `Install-macOS.command`，或在解压目录运行 `sh install.sh` | 用户 LaunchAgent |
+| Linux | [Linux tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/download/v1.7.1/TapMyAIBridge-linux.tar.gz) | 在解压目录运行 `sh install.sh` | systemd 用户服务 |
 
 安装包是公开脚本，没有平台代码签名。支持 x64 和 ARM64，Linux 自动下载的运行时面向 glibc 系统。安装器复用可用的 Node.js 22+，找不到时从 [Node.js 官方站](https://nodejs.org/dist/v24.24.0/SHASUMS256.txt) 下载 v24.24.0，核对安装器内置的 SHA-256 后使用私有副本。无需 npm。Windows 使用系统 PowerShell 和任务计划程序，macOS 和 Linux 在缺少 Node 时需要 curl、tar 和 SHA-256 工具。
 
@@ -29,6 +29,10 @@ Optional, self-hosted companion for TapMyAI on iOS. It connects to a running [St
 **仅供自己可信的设备使用。** 能访问 Bridge 并持有此 API Key 的客户端可读取、更新和删除对话，控制本机模型和桌面助手，进行工具审批，并读取你开放的资料。请在 Tailscale 中限制访问设备，不要将这两个端口转发到公网。Bridge 通过 HTTP 在 Tailscale 内工作，自己不提供 TLS。仅支持本机 Tailscale IPv4 或本地测试地址 127.0.0.1，不监听所有网卡。
 
 Bridge 依赖 Strata 的本机控制接口和 `~/.strata/data/state.json` 中的 `serving.apiKey`。每次请求重新读取密钥。不同 Strata 版本的内部接口可能变化。聊天备份、图片缓存、任务输出与日志在安装目录以明文保存。后台任务保存规则见下文。不要公开安装目录或提交它的内容。
+
+## 同步保护
+
+从 v1.7.1 起，Bridge 使用安装目录中的 `.sync-id` 和 Strata 数据目录区分电脑。更新时保留此文件，换电脑时另建服务器。新版手机端会在同步时核对标识，Bridge 也会拒绝标识不符的写入。标识用于防止误操作，认证仍使用 Strata API Key。
 
 ## 检查、升级和卸载
 
