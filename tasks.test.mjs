@@ -113,14 +113,21 @@ test('isolated bridge: auth, disconnect, deduplication, restart, queue, cancella
   const dir = mkdtempSync(join(tmpdir(), 'strata-fixture-'));
   let requests = 0, worker, chatList = {chats:[]};
   let rev = 5, editWhileChecking = false, removed = 0;
+  let forwardedBudget, savedBudget;
   let lookup = 'ok', deletion = {removed:true}, writes = 0, writeResult;
   const local = http.createServer(async (req,res) => {
     let raw = '';
     for await (const part of req) raw += part;
+    if (req.url === '/api/chat/stream') {
+      forwardedBudget = JSON.parse(raw).thinkingBudget;
+      res.writeHead(200, {'Content-Type':'application/x-ndjson'});
+      return res.end('{}\n');
+    }
     if (req.url === '/api/workspaces') return res.end(JSON.stringify({workspaces:[]}));
     if (req.url === '/api/chats') return res.end(JSON.stringify(chatList));
     if (req.url === '/api/agent/chat/forget') return res.end('{}');
     if (req.url === '/api/chats/s_fixture' && req.method === 'PUT') {
+      savedBudget = JSON.parse(raw).preferences?.thinkingBudget;
       writes++;
       return res.end(JSON.stringify(writeResult ?? {rev:rev+1}));
     }
@@ -209,7 +216,8 @@ test('isolated bridge: auth, disconnect, deduplication, restart, queue, cancella
     assert.fail('Bridge did not start');
   }
   await start();
-  const {instanceID} = await call('chats');
+  const {instanceID, maxThinkingBudget} = await call('chats');
+  assert.equal(maxThinkingBudget, 1048576);
   assert.match(instanceID,/^[0-9a-f]{64}$/);
   const auth = {Authorization:'Bearer fixture'};
   const wrong = await fetch(path+'chats/s_fixture',{method:'DELETE',headers:{...auth,'X-TapMyAI-Instance':'different'}});
@@ -259,6 +267,21 @@ test('isolated bridge: auth, disconnect, deduplication, restart, queue, cancella
   const written = await updateChat();
   assert.equal(written.status,200);
   assert.equal((await written.json()).rev,rev+1);
+  for (const n of [0, 128, 2048, 5000, 32768, 524288, 1048576, -1, 1048577, 1.5, true, null, '2048']) {
+    const valid = Number.isInteger(n) && n >= 0 && n <= 1048576;
+    const headers = {...auth, 'X-TapMyAI-Instance':instanceID, 'Content-Type':'application/json'};
+    const save = await fetch(path+'chats/s_fixture', {method:'PUT',headers,
+      body:JSON.stringify({preferences:{thinkingBudget:n}})});
+    assert.equal(save.status,valid ? 200 : 400, String(n));
+    if (valid) {
+      assert.equal(savedBudget,n);
+      assert.equal((await save.json()).preferences.thinkingBudget,n);
+    }
+    const agent = await fetch(path+'agent/stream',{method:'POST',headers,
+      body:JSON.stringify({sessionId:'s_fixture',message:'test',thinkingBudget:n})});
+    assert.equal(agent.status,valid ? 200 : 400,await agent.text());
+    if (valid) assert.equal(forwardedBudget,n);
+  }
   const folder = join(dir,'chat-images','s_fixture');
   const pictureID = randomUUID();
   const picture = join(folder,pictureID+'.png');

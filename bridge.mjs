@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { ComputerQueue, ComputerTasks, machine } from './tasks.mjs';
 import { services, settingsForLocal, localServices, localStatus, forward } from './local.mjs';
 import { redeemPairing } from './pairing.mjs';
-const VERSION = '2.0.2';
+const VERSION = '2.0.3';
 const DIR = dirname(fileURLToPath(import.meta.url));
 process.umask(0o077);
 const CONFIG = join(DIR, 'bridge-config.json');
@@ -503,7 +503,7 @@ async function listChats() {
     chats.push({ id: c.id, rev: c.rev, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt, messageCount: known.count, folderId: folderIdOf(list, known.workspace), ...(known.preferences ? { preferences: known.preferences } : {}) });
   }
   // Chats Strata can see but not read. The phone must not take these for deleted ones.
-  return { computer: os.hostname(), instanceID, revisionDeletes:true, folders: folderView(list), chats, unreadable: [...unreadable] };
+  return { computer: os.hostname(), instanceID, revisionDeletes:true, maxThinkingBudget, folders: folderView(list), chats, unreadable: [...unreadable] };
 }
 async function refuseBusyChat(id, session) {
   const a = await strata('GET', '/api/chat/active');
@@ -641,7 +641,16 @@ const MODES = [
 ];
 const MODE_VALUES = MODES.map(m => m.value);
 const THINKING_STORED = ['Off', 'Low', 'Medium', 'High', 'Max', 'X-High'];
-const BUDGETS = [{ value: 0, label: 'No limit' }, { value: 2048, label: '2K' }, { value: 8192, label: '8K' }, { value: 32768, label: '32K' }];
+const maxThinkingBudget = 1048576;
+const BUDGETS = [0, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, maxThinkingBudget]
+  .map(value => ({value, label: value === 0 ? 'No limit' : value === maxThinkingBudget ? '1M' : (value / 1024) + 'K'}));
+function validBudget(value) {
+  return Number.isSafeInteger(value) && value >= 0 && value <= maxThinkingBudget;
+}
+function checkedBudget(value, code) {
+  if (!validBudget(value)) throw new Fail(400, code, 'thinkingBudget must be an integer from 0 to 1048576.');
+  return value;
+}
 const THINK_FAMILIES = {
   qwen4: { levels: ['Off', 'Low', 'High', 'X-High'], default: 'High' },
   hy4: { levels: ['Off', 'High', 'Max'], default: 'High' },
@@ -686,7 +695,7 @@ async function capabilities() {
   const active = v.instances.find(i => i.isDefault && i.status === 'ready') ?? v.instances.find(i => i.status === 'ready') ?? null;
   const activeModel = active ? { instanceId: active.instanceId, modelId: active.modelId, label: active.label, family: active.family, thinkingLevels: active.thinkingLevels, defaultThinking: active.defaultThinking, context: active.context, context_length: active.context_length, vision: active.vision } : null;
   return {
-    version: VERSION, strataReachable: !!n, modes: MODES, thinkingBudgets: BUDGETS, thinkingLevels: { stored: THINKING_STORED },
+    version: VERSION, strataReachable: !!n, modes: MODES, thinkingBudgets: BUDGETS, maxThinkingBudget, thinkingLevels: { stored: THINKING_STORED },
     models: v.models.map(m => ({ modelId: m.modelId, label: m.label, loaded: m.loaded, family: m.family, thinkingLevels: m.thinkingLevels, defaultThinking: m.defaultThinking, context: m.context, context_length: m.context_length })),
     activeModel, context_length: activeModel?.context_length ?? null, slashCommands: SLASH_COMMANDS,
     features: { agentStream: true, attach: true, pending: true, approve: true, answer: true, stop: true, modeSwitch: true, goal: true, plan: true, preferences: true, agentTurnFlag: true },
@@ -712,7 +721,7 @@ function checkImages(images) {
 }
 function prefsOf(session) {
   const p = session?.preferences && typeof session.preferences === 'object' ? session.preferences : {};
-  return { mode: MODE_VALUES.includes(p.mode) ? p.mode : 'manual', thinking: THINKING_STORED.includes(p.thinking) ? p.thinking : null, thinkingBudget: BUDGETS.some(b => b.value === Number(p.thinkingBudget)) ? Number(p.thinkingBudget) : 0 };
+  return { mode: MODE_VALUES.includes(p.mode) ? p.mode : 'manual', thinking: THINKING_STORED.includes(p.thinking) ? p.thinking : null, thinkingBudget: validBudget(p.thinkingBudget) ? p.thinkingBudget : 0 };
 }
 /** Make sure the chat exists on the computer, and fill mode/thinking from its saved preferences when the phone did not say. */
 async function prepareTurn(id, body, out) {
@@ -739,7 +748,7 @@ function turnFields(body) {
     if (!t) throw new Fail(400, 'bad-thinking', 'thinking is Off, Low, Medium, High, Max or X-High.');
     out.thinking = t;
   }
-  if (body.thinkingBudget !== undefined) { if (!BUDGETS.some(b => b.value === Number(body.thinkingBudget))) throw new Fail(400, 'bad-budget', 'thinkingBudget is 0, 2048, 8192 or 32768.'); out.thinkingBudget = Number(body.thinkingBudget); }
+  if (body.thinkingBudget !== undefined) out.thinkingBudget = checkedBudget(body.thinkingBudget, 'bad-budget');
   if (Array.isArray(body.history)) out.history = body.history.filter(h => h && typeof h === 'object' && ['user', 'assistant', 'system'].includes(h.role)).slice(-400);
   const images = checkImages(body.images);
   if (images?.length) out.images = images;
@@ -873,7 +882,7 @@ function cleanPreferences(value) {
     if (!t) throw new Fail(400, 'bad-preferences', 'thinking is Off, Low, Medium, High, Max or X-High.');
     out.thinking = t;
   }
-  if (value.thinkingBudget !== undefined) { if (!BUDGETS.some(b => b.value === Number(value.thinkingBudget))) throw new Fail(400, 'bad-preferences', 'thinkingBudget is 0, 2048, 8192 or 32768.'); out.thinkingBudget = Number(value.thinkingBudget); }
+  if (value.thinkingBudget !== undefined) out.thinkingBudget = checkedBudget(value.thinkingBudget, 'bad-preferences');
   return out;
 }
 

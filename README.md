@@ -192,3 +192,7 @@ Bridge 2.0.1 与 TapMyAI 1.2 开始，手机先在前台向同一服务申请一
 ## License
 
 [MIT](LICENSE) © 2026 JimmyLu69
+
+### Strata thinking budget
+
+Bridge 2.0.3 accepts integer thinking budgets from 0 to 1,048,576 for chat preferences and agent turns. Zero leaves the limit unset. 1K means 1,024 tokens and 1M means 1,048,576. Actual limits depend on Strata, the model and its available context.
