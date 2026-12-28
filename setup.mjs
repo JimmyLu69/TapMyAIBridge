@@ -1,9 +1,10 @@
 // The installer runs locally as the signed-in desktop user. No npm packages.
 import { spawnSync } from 'node:child_process';
 import { realpathSync, existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, renameSync, unlinkSync, lstatSync, rmSync, copyFileSync, chmodSync } from 'node:fs';
+import { rm, readdir } from 'node:fs/promises';
 import { isIPv4, createConnection } from 'node:net';
 import { homedir, networkInterfaces } from 'node:os';
-import { dirname, join, resolve, isAbsolute } from 'node:path';
+import { basename, dirname, join, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 
@@ -306,6 +307,22 @@ const source = ['schedule.mjs','maintenance.mjs','diagnostics.mjs','updater.mjs'
 // Keep the old installation running until every new file is ready on the same
 // volume. Only the installer-owned code and configuration take part in the
 // swap. User keys, task records, backups and logs never enter the staging area.
+// Windows can still list a delete-pending directory after rm returns.
+export async function removeStage(stage, remove = rm, list = readdir) {
+  const parent = dirname(stage);
+  const entry = basename(stage);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await remove(stage, {force:true, recursive:true});
+    } catch (error) {
+      if (!['EBUSY','ENOTEMPTY','EPERM','EACCES','ENOENT'].includes(error.code)) throw error;
+    }
+    if (!(await list(parent)).includes(entry)) return;
+    if (attempt >= 6) throw new Error('Staging directory still present');
+    await wait(25 * 2 ** attempt);
+  }
+}
+
 export async function activateInstallation(directory, files, operations) {
   const stage = mkdtempSync(join(directory,'.update-'));
   const moved = [];
@@ -360,7 +377,7 @@ export async function activateInstallation(directory, files, operations) {
     throw cause;
   } finally {
     if (!keepRecovery) {
-      try { rmSync(stage,{force:true,recursive:true}); }
+      try { await removeStage(stage); }
       catch { console.warn(say('Cleanup needed: ', '请手动清理临时目录 ') + stage); }
     }
   }

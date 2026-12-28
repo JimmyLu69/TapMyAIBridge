@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { configuration, pickAddress, serviceFile, installIdentity, activateInstallation, checkRunningBridge, selectedServices, previousServices } from './setup.mjs';
+import { removeStage, configuration, pickAddress, serviceFile, installIdentity, activateInstallation, checkRunningBridge, selectedServices, previousServices } from './setup.mjs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { pairingCommand } from './setup.mjs';
@@ -237,4 +237,15 @@ test('Bundled Node fallbacks are pinned for both CPU architectures', () => {
     const script = readFileSync(new URL(file,import.meta.url),'utf8');
     assert.equal(new Set(script.match(/[a-f0-9]{64}/g)).size,count);
   }
+});
+
+test('Staging cleanup retries a busy handle and a pending directory deletion', async () => {
+  const stage = join(tmpdir(), '.update-fixture');
+  let attempts = 0;
+  await removeStage(stage, async path => {
+    assert.equal(path, stage);
+    if (++attempts === 1) throw Object.assign(new Error('busy'), {code:'EBUSY'});
+  }, async () => attempts < 3 ? ['.update-fixture'] : []);
+  assert.equal(attempts, 3);
+  await assert.rejects(removeStage(stage, async () => { throw new Error('disk error'); }), /disk error/);
 });
