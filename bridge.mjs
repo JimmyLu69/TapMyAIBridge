@@ -12,9 +12,10 @@ import { open, readdir, realpath, lstat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 import { ComputerQueue, ComputerTasks, machine } from './tasks.mjs';
-import { services, settingsForLocal, localServices, localStatus, forward } from './local.mjs';
+import { services, settingsForLocal, localServices, localStatus, forward, relay } from './local.mjs';
+import { activity } from './maintenance.mjs';
 import { redeemPairing } from './pairing.mjs';
-const VERSION = '2.0.3';
+const VERSION = '2.1.0';
 const DIR = dirname(fileURLToPath(import.meta.url));
 process.umask(0o077);
 const CONFIG = join(DIR, 'bridge-config.json');
@@ -759,30 +760,15 @@ function turnFields(body) {
 
 /** Forward a streaming POST to Strata and pipe its NDJSON back unchanged. The phone leaving only detaches (Strata keeps the turn running). */
 function proxyStream(path, payload) {
-  return new Stream((req, res) => new Promise(done => {
-    const data = Buffer.from(JSON.stringify(payload), 'utf8');
-    const up = http.request({ ...STRATA, method: 'POST', path, headers: { host: STRATA.host + ':' + STRATA.port, 'x-strata-client': 'stratachat-bridge', 'x-strata-window': 'stratachat-bridge', 'content-type': 'application/json', 'content-length': data.length } }, ur => {
-      if (ur.statusCode !== 200) {
-        const parts = [];
-        ur.on('data', c => parts.push(c));
-        ur.on('end', () => {
-          let json = null; try { json = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { /* not JSON */ }
-          const status = [400, 403, 404, 409, 413, 507].includes(ur.statusCode) ? ur.statusCode : 502;
-          send(res, status, { error: String(json?.error || 'Strata refused the request.').slice(0, 400), code: json?.code || (status === 404 ? 'no-turn' : 'strata-error') });
-          done();
-        });
-        return;
-      }
-      res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no', connection: 'keep-alive' });
-      res.flushHeaders?.();
-      ur.on('data', c => { if (!res.write(c)) { ur.pause(); res.once('drain', () => ur.resume()); } });
-      ur.on('end', () => { res.end(); done(); });
-      ur.on('error', () => { res.end(); done(); });
-    });
-    up.setTimeout(0);
-    up.on('error', () => { if (!res.headersSent) send(res, 503, { error: 'Strata is not running on the computer.', code: 'strata-offline' }); else res.end(); done(); });
-    res.on('close', () => { if (!res.writableEnded) up.destroy(); });
-    up.end(data);
+  return new Stream((req, res) => relay(req, res, 'http://' + STRATA.host + ':' + STRATA.port + path, payload, {
+    'x-strata-client':'stratachat-bridge', 'x-strata-window':'stratachat-bridge', 'content-type':'application/json'
+  }, Fail, {
+    name:'strata', streaming:true,
+    agentError(code,json) {
+      const status = [400,403,404,409,413,507].includes(code) ? code : 502;
+      send(res,status,{ error:String(json?.error || 'Strata refused the request.').slice(0,400),
+        code:json?.code || (status === 404 ? 'no-turn' : 'strata-error') });
+    }
   }));
 }
 
@@ -791,6 +777,7 @@ async function agentStream(body, { attach = false } = {}) {
   const id = needChatId(body);
   if (attach) return proxyStream('/api/chat/attach', { sessionId: id, ...(typeof body.requestId === 'string' ? { requestId: body.requestId.slice(0, 128) } : {}) });
   const out = { sessionId: id, ...turnFields(body) };
+  if (typeof body.requestId === 'string') out.requestId = body.requestId.slice(0, 128);
   let path = '/api/chat/stream';
   if (typeof body.planId === 'string' && body.planId) { path = '/api/plan/start-goal'; out.planId = body.planId.slice(0, 128); out.message = '/plan start'; }
   else if (body.goalAction === 'resume') { out.goalAction = 'resume'; out.message = '/goal resume'; }
@@ -1204,7 +1191,9 @@ async function route(req, method, path, query, key, provider) {
   }
   throw new Fail(404, 'not-found', 'Not found.');
 }
+const reserve = activity(DIR, scheduler);
 const server = http.createServer(async (req, res) => {
+  let release;
   const method = req.method ?? 'GET', path = String(req.url ?? '/').split('?')[0];
   try {
     if (req.headers.origin !== undefined) throw new Fail(403, 'browser', 'Web pages may not use this bridge.');
@@ -1223,6 +1212,10 @@ const server = http.createServer(async (req, res) => {
     const watch = useReceiptTicket(req, provider?.tasks ?? strataTasks, method, endpoint);
     if (watch) return await watch.run(req, res);
     const key = await requireKey(req, provider);
+    if (method !== 'GET' && method !== 'HEAD') {
+      release = reserve();
+      if (!release) throw new Fail(503,'maintenance','Bridge is updating. Retry shortly.');
+    }
     // Paired Strata phones need only the Bridge port, even with a loopback-only API.
     if (!provider && endpoint.startsWith('/v1/')) {
       return await forward({name:'strata',host:apiHost,port:strataTasks.apiPort,upstreamKey:() => key},req,res,endpoint,readBody,Fail);
@@ -1239,7 +1232,7 @@ const server = http.createServer(async (req, res) => {
     const known = e instanceof Fail;
     if (!known) log('error ' + method + ' ' + path.slice(0, 80) + ' ' + String(e?.message).slice(0, 200));
     send(res, known ? e.status : 500, { error: known ? e.message : 'The bridge failed.', code: known ? e.code : 'bridge-error' });
-  }
+  } finally { release?.(); }
 });
 server.requestTimeout = 180000;
 server.headersTimeout = 20000;

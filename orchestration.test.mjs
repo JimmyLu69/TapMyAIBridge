@@ -69,7 +69,7 @@ test('isolated pair, shared queue, context, service permits, multi-engine report
   const keys = {strata:'strata-test-key'};
   mkdirSync(join(dir,'data'));
   writeFileSync(join(dir,'data','state.json'),JSON.stringify({serving:{apiKey:keys.strata}}));
-  for (const name of ['bridge','tasks','local','pairing','downloads']) copyFileSync(new URL(name+'.mjs',import.meta.url),join(dir,name+'.mjs'));
+  for (const name of ['bridge','tasks','local','pairing','downloads','maintenance']) copyFileSync(new URL(name+'.mjs',import.meta.url),join(dir,name+'.mjs'));
   const calls = [];
   for (const name of names) {
     const upstream = name === 'strata' ? keys.strata : 'private-'+name;

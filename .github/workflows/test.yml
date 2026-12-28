@@ -18,10 +18,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-      - run: node --test setup.test.mjs tasks.test.mjs local.test.mjs orchestration.test.mjs
+      - run: python3 package.py
+        if: runner.os != 'Windows'
+      - run: python package.py
+        if: runner.os == 'Windows'
+      - run: node --test
       - if: runner.os == 'Windows'
         run: .\Install-Windows.cmd help
       - if: runner.os != 'Windows'
         run: sh install.sh help
-      - run: python3 package.py
-        if: runner.os == 'Linux'

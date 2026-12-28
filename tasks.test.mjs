@@ -198,7 +198,7 @@ test('isolated bridge: auth, disconnect, deduplication, restart, queue, cancella
   linkSync(join(dir, 'private.txt'), join(library, 'linked.txt'));
   if (process.platform !== 'win32') symlinkSync(join(dir, 'private.txt'), join(library, 'symlink.txt'));
   writeFileSync(join(dir, 'data', 'state.json'), JSON.stringify({ serving:{ apiKey:'fixture' } }));
-  for (const file of ['bridge.mjs','tasks.mjs','local.mjs','pairing.mjs','downloads.mjs']) copyFileSync(new URL(file,import.meta.url), join(dir,file));
+  for (const file of ['bridge.mjs','tasks.mjs','local.mjs','pairing.mjs','downloads.mjs','maintenance.mjs']) copyFileSync(new URL(file,import.meta.url), join(dir,file));
   const path = 'http://127.0.0.1:' + port + '/bridge/';
   async function call(suffix, method = 'GET', body) {
     const res = await fetch(path + suffix, { method, body: body && JSON.stringify(body),

@@ -1,6 +1,6 @@
 // The installer runs locally as the signed-in desktop user. No npm packages.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, renameSync, unlinkSync, lstatSync, rmSync, copyFileSync, chmodSync } from 'node:fs';
+import { realpathSync, existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, renameSync, unlinkSync, lstatSync, rmSync, copyFileSync, chmodSync } from 'node:fs';
 import { isIPv4, createConnection } from 'node:net';
 import { homedir, networkInterfaces } from 'node:os';
 import { dirname, join, resolve, isAbsolute } from 'node:path';
@@ -11,6 +11,9 @@ import { createInterface } from 'node:readline/promises';
 import { services, defaults, settingsForLocal, phoneKey } from './local.mjs';
 
 import { issuePairing } from './pairing.mjs';
+import { maintain, requireIdle } from './maintenance.mjs';
+import { diagnose } from './diagnostics.mjs';
+import { updateAction } from './updater.mjs';
 import qrcode from './qrcode.mjs';
 
 const locale = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || Intl.DateTimeFormat().resolvedOptions().locale;
@@ -298,7 +301,7 @@ function show(config, preview = false) {
   }
 }
 
-const source = ['bridge.mjs','tasks.mjs','local.mjs','pairing.mjs','downloads.mjs','qrcode.mjs','QR-LICENSE','setup.mjs','LICENSE'];
+const source = ['schedule.mjs','maintenance.mjs','diagnostics.mjs','updater.mjs','bridge.mjs','tasks.mjs','local.mjs','pairing.mjs','downloads.mjs','qrcode.mjs','QR-LICENSE','setup.mjs','LICENSE'];
 
 // Keep the old installation running until every new file is ready on the same
 // volume. Only the installer-owned code and configuration take part in the
@@ -418,12 +421,13 @@ async function selectServices(env, old) {
 }
 async function main() {
   const [requested = 'install', runtime] = process.argv.slice(2);
-  const add = requested.startsWith('install-') ? requested.slice(8) : undefined;
+  const silent = requested === 'install-silent';
+  const add = !silent && requested.startsWith('install-') ? requested.slice(8) : undefined;
   if (add !== undefined && add !== 'strata' && !Object.hasOwn(defaults, add)) throw new Error('Unknown local service.');
-  const action = add ? 'install' : requested.startsWith('pair-') ? 'pair' : requested;
-  if (!['install','uninstall','pair','status','check','help'].includes(action)) throw new Error('Use install, pair, status, check, uninstall or help.');
+  const action = (add || silent) ? 'install' : requested.startsWith('pair-') ? 'pair' : requested;
+  if (!['install','uninstall','pair','status','check','help','diagnose','repair','update','auto-on','auto-off'].includes(action)) throw new Error('Use install, pair, status, check, uninstall or help.');
   if (action === 'help') {
-    console.log('TapMyAI Bridge | install | pair | pair-ollama | check | status | uninstall');
+    console.log('TapMyAI Bridge | install | pair | pair-ollama | check | status | diagnose | repair | update | auto-on | auto-off | uninstall');
     console.log(say('Use check to verify settings without installing. Use pair to get a new code. Uninstall keeps your data and keys.',
       'check 只检查配置，不会安装服务。pair 生成新的配对码。uninstall 卸载服务，保留数据和密钥。'));
     return;
@@ -433,26 +437,53 @@ async function main() {
   process.umask(0o077);
   if (existsSync(dir) && !lstatSync(dir).isDirectory()) throw new Error('Not a private directory: ' + dir);
   const managed = join(dir,'.managed');
-  const installed = existsSync(managed) && readFileSync(managed,'utf8') === marker;
+  const installed = existsSync(managed) && lstatSync(managed).isFile() && readFileSync(managed,'utf8') === marker;
   if (!installed && existsSync(dir)) throw new Error('Existing unmanaged directory. Back it up and move it first: ' + dir);
   if (action === 'uninstall') {
     if (!installed) return console.log(say('Bridge is not installed.', '还没有安装 Bridge。'));
-    service('uninstall',process.execPath);
-    if (existsSync(join(dir,'.pair-once'))) unlinkSync(join(dir,'.pair-once'));
-    for (const name of [...source, 'node','node.exe']) {
-      const path = join(dir,name);
-      if (existsSync(path) && path !== process.execPath) unlinkSync(path);
-    }
-    console.log(say('Bridge removed. Your settings, keys, logs and data remain in ', '已移除 Bridge 服务。配置、密钥、日志和数据仍保留在 ') + dir);
-    return;
+    return maintain(dir,async () => {
+      await updateAction('auto-off',dir);
+      service('uninstall',process.execPath);
+      if (existsSync(join(dir,'.pair-once'))) unlinkSync(join(dir,'.pair-once'));
+      for (const name of [...source, 'node','node.exe']) {
+        const path = join(dir,name);
+        if (existsSync(path) && path !== process.execPath) unlinkSync(path);
+      }
+      console.log(say('Bridge removed. Your settings, keys, logs and data remain in ', '已移除 Bridge 服务。配置、密钥、日志和数据仍保留在 ') + dir);
+    });
   }
   let old = {};
   if (existsSync(configFile)) {
     try {
+      if (!lstatSync(configFile).isFile()) throw new Error();
       old = JSON.parse(readFileSync(configFile,'utf8'));
       if (!old || typeof old !== 'object' || Array.isArray(old)) throw new Error();
     } catch {
       throw new Error(say('Could not read the Bridge settings. Check ', '无法读取 Bridge 配置，请检查 ') + configFile);
+    }
+  }
+  const repair = action === 'repair';
+  if ((repair || silent || action === 'install') && installed && existsSync(join(dir,'bridge.mjs'))) {
+    const versionAt = folder => readFileSync(join(folder,'bridge.mjs'),'utf8')
+      .match(/^const VERSION = '(\d+\.\d+\.\d+)';/m)?.[1];
+    const current = versionAt(dir), incoming = versionAt(here);
+    if (current && incoming && current.localeCompare(incoming,'en',{numeric:true}) > 0)
+      throw Error(say('This installer is older than the installed Bridge. Use the latest package.',
+        '此安装包早于已安装版本，请使用最新安装包。'));
+  }
+  if (action === 'auto-off') return updateAction(action,dir);
+  if (repair || silent || ['diagnose','auto-on','update'].includes(action)) {
+    if (!installed || !old.STRATA_BRIDGE_HOST || !old.STRATA_BRIDGE_PORT)
+      throw Error(say('No configured installation. Run install first.', '没有可用配置，请先安装 Bridge。'));
+    if (action === 'diagnose') {
+      if (!await diagnose(old)) process.exitCode = 1;
+      return;
+    }
+    if (['auto-on','update'].includes(action)) {
+      if (!existsSync(join(dir,'updater.mjs')))
+        throw Error(say('Install Bridge 2.1 or newer first.', '请先安装 Bridge 2.1 或更高版本。'));
+      if (action === 'update') requireIdle(dir);
+      return updateAction(action,dir);
     }
   }
   if (action === 'pair' || action === 'status') {
@@ -470,11 +501,16 @@ async function main() {
     const persistentNode = runtime !== '--private-node' ? process.execPath : existsSync(existing) ? existing : null;
     return showPairing(old, selected, persistentNode);
   }
-  const env = {...process.env};
+  // A scheduled update must never inherit API routing, storage or download
+  // permissions from the shell that happens to start it.
+  const env = repair || silent ? {STRATA_BRIDGE_HOST:old.STRATA_BRIDGE_HOST} : {...process.env};
+  if (repair && tailAddress(env.STRATA_BRIDGE_HOST) &&
+      !Object.values(networkInterfaces()).flat().some(i=>i.address===env.STRATA_BRIDGE_HOST))
+    delete env.STRATA_BRIDGE_HOST;
   if (add) {
     const previous = previousServices(old);
     env.TAPMYAI_SERVICES = [...new Set([...previous,add])].join(',');
-  } else if (action === 'install') await selectServices(env,old);
+  } else if (action === 'install' && !silent) await selectServices(env,old);
   const host = pickAddress(env.STRATA_BRIDGE_HOST, env.STRATA_BRIDGE_HOST ? '' : tailscaleIP(), networkInterfaces());
   const config = configuration(env, old, host, home);
   const names = services(config.TAPMYAI_SERVICES);
@@ -483,6 +519,8 @@ async function main() {
     const port = config['TAPMYAI_' + name.toUpperCase() + '_PORT'];
     if (!await listening('127.0.0.1',port)) console.warn(name + say(' is not responding. Start the model server or check its port at ', ' 尚未响应。请启动模型服务，或核对端口 ') + '127.0.0.1:' + port);
     if (existsSync(join(dir,name+'.key'))) phoneKey(dir,name);
+    else if (silent || repair) throw Error(say('Missing phone key. Restore your backup or reinstall and pair again.',
+      '手机连接密钥缺失，请从备份恢复，或重新安装并配对。'));
   }
   if (names.includes('strata')) {
     let configured = false;
@@ -516,29 +554,40 @@ async function main() {
   const conflict = () => new Error('Port ' + config.STRATA_BRIDGE_PORT + ' is in use. Check STRATA_BRIDGE_PORT.');
   if (!samePort && await occupied()) throw conflict();
   mkdirSync(dir,{recursive:true,mode:0o700});
-  if (!installed) write(managed,marker);
-  for (const name of names) if (name !== 'strata') phoneKey(dir,name,true);
-  const files = source.map(name => ({name,from:join(here,name)}));
-  if (runtime === '--private-node' && process.execPath !== node) files.push({name:binary,from:process.execPath,mode:0o700});
-  files.push({name:'bridge-config.json', text:JSON.stringify(config,null,2)+'\n'});
-  await activateInstallation(dir,files,{
-    stop: previous ? () => service('stop',node) : null,
-    async ready() {
-      for (let n = 0; n < 20 && await occupied(); n++) await wait(200);
-      if (await occupied()) throw conflict();
-      rmSync(join(dir,'.pair-once'),{force:true});
-    },
-    start: () => service('install',node),
-    verify: () => waitForBridge(config),
-    cancel: () => service(previous ? 'stop' : 'uninstall',node),
-    async restore() {
-      service('restore',node,previous);
-      if (old.STRATA_BRIDGE_HOST && old.STRATA_BRIDGE_PORT) {
-        pickAddress(old.STRATA_BRIDGE_HOST,'',networkInterfaces());
-        await waitForBridge(old);
-      }
-    },
+  await maintain(dir, async () => {
+    if (silent && !existsSync(join(dir,'bridge.mjs'))) throw Error('Update cancelled: installation removed.');
+    if (installed && existsSync(configFile) &&
+        JSON.stringify(JSON.parse(readFileSync(configFile,'utf8'))) !== JSON.stringify(old))
+      throw Error('Settings changed during setup. Retry.');
+    if (!installed) write(managed,marker);
+    for (const name of names) if (name !== 'strata') phoneKey(dir,name,true);
+    const files = source.map(name => ({name,from:join(here,name)}));
+    if (runtime === '--private-node' && process.execPath !== node) files.push({name:binary,from:process.execPath,mode:0o700});
+    files.push({name:'bridge-config.json', text:JSON.stringify(config,null,2)+'\n'});
+    await activateInstallation(dir,files,{
+      stop: previous ? () => service('stop',node) : null,
+      async ready() {
+        for (let n = 0; n < 20 && await occupied(); n++) await wait(200);
+        if (await occupied()) throw conflict();
+        rmSync(join(dir,'.pair-once'),{force:true});
+      },
+      start: () => service('install',node),
+      verify: () => waitForBridge(config),
+      cancel: () => service(previous ? 'stop' : 'uninstall',node),
+      async restore() {
+        service('restore',node,previous);
+        if (old.STRATA_BRIDGE_HOST && old.STRATA_BRIDGE_PORT) {
+          pickAddress(old.STRATA_BRIDGE_HOST,'',networkInterfaces());
+          await waitForBridge(old);
+        }
+      },
+    });
   });
+  if (silent || repair) {
+    console.log(say('Bridge is running. Settings and keys retained.', 'Bridge 已运行，已保留配置和密钥。'));
+    if (repair && !await diagnose(config)) process.exitCode = 4;
+    return;
+  }
   console.log(say('Bridge is running. Its data is stored in ', 'Bridge 已启动。数据保存在 ') + dir);
   show(config);
   if (process.stdout.isTTY) {
@@ -550,6 +599,6 @@ async function main() {
   console.log(pairingCommand(me,node,dir,add));
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch(e => { console.error('TapMyAI Bridge: ' + e.message); process.exitCode = 1; });
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch(e => { console.error('TapMyAI Bridge: ' + e.message); process.exitCode = e.code === 'BRIDGE_BUSY' ? 3 : 1; });
 }

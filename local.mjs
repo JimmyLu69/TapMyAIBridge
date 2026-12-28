@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync, lstatSync } from 'node:fs';
 import { join, isAbsolute, resolve, dirname } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { ComputerTasks } from './tasks.mjs';
+import { ComputerTasks, streamDeadline } from './tasks.mjs';
 
 export const defaults = { ollama: 11434, lmstudio: 1234, llamacpp: 8080, vllm: 8000, sglang: 30000,
   mlx: 8080, omlx: 8000, jan: 1337, localai: 8080, xinference: 9997, openai: 8080 };
@@ -125,26 +125,59 @@ export async function forward(local, req, res, path, readBody, Fail) {
     if (local.tasks.scheduler.busy || local.tasks.scheduler.switching) throw new Fail(409,'busy','Model in use.');
     local.tasks.scheduler.switching = true;
   }
-  const stop = new AbortController();
-  const onClose = () => stop.abort();
-  res.once('close',onClose);
   try {
-    if (res.destroyed) return;
-    const response = await fetch(address(local,path), {
-      method:req.method, headers:{...headers(local.upstreamKey()), Accept:body?.stream ? 'text/event-stream' : 'application/json'},
-      body:JSON.stringify(body), redirect:'error', signal:AbortSignal.any([stop.signal,AbortSignal.timeout(24*3600000)])
+    await relay(req, res, address(local,path), body, {
+      ...headers(local.upstreamKey()), Accept:body?.stream ? 'text/event-stream' : 'application/json'
+    }, Fail, { name:local.name, streaming:!!body?.stream });
+  } finally {
+    if (control) local.tasks.scheduler.switching = false;
+  }
+}
+
+// Both OpenAI-compatible endpoints and Strata agent streams are single-shot.
+// A broken response must reset the downstream connection, never simulate EOF.
+export async function relay(req, res, url, body, headers, Fail, {name, streaming, agentError}) {
+  if (res.destroyed || res.writableEnded) return;
+  const stop = new AbortController();
+  const onClose = () => { if (!res.writableFinished) stop.abort(); };
+  res.once('close',onClose);
+  const deadline = streaming ? streamDeadline(stop) : null;
+  const signal = AbortSignal.any([stop.signal,AbortSignal.timeout(24*3600000)]);
+  try {
+    const response = await fetch(url, {
+      method:req.method, headers, body:JSON.stringify(body), redirect:'error', signal
     });
-    res.writeHead(response.status, { 'content-type':response.headers.get('content-type') || 'application/json',
-      'cache-control':'private, no-store','x-content-type-options':'nosniff','x-accel-buffering':'no' });
-    if (!response.body) res.end();
-    else await pipeline(Readable.fromWeb(response.body),res);
+    signal.throwIfAborted();
+    if (agentError && response.status !== 200) {
+      let size = 0;
+      const parts = [];
+      for await (const chunk of response.body ?? []) {
+        if ((size += chunk.length) > 65536) break;
+        parts.push(chunk);
+      }
+      let json;
+      try { json = JSON.parse(Buffer.concat(parts).toString()); } catch { /* generic refusal */ }
+      return agentError(response.status,json);
+    }
+    res.writeHead(response.status, {
+      'content-type':agentError ? 'application/x-ndjson; charset=utf-8' : response.headers.get('content-type') || 'application/json',
+      'cache-control':'private, no-store, no-transform','x-content-type-options':'nosniff','x-accel-buffering':'no'
+    });
+    if (streaming) res.flushHeaders?.();
+    if (!response.body) return res.end();
+    const source = Readable.fromWeb(response.body);
+    if (deadline) source.on('data',deadline.progress);
+    await pipeline(source,res,{signal});
   } catch (e) {
     if (res.destroyed) return;
     if (res.headersSent) return res.destroy();
-    if (e instanceof Fail) throw e;
-    throw new Fail(502,'local-offline','Cannot reach ' + local.name + ' on this computer.');
+    if (signal.reason?.name === 'TimeoutError')
+      throw new Fail(504,'stream-timeout','Stream timed out. Check the current turn before sending again.');
+    if (agentError) throw new Fail(503,'strata-offline','Strata is not running on the computer.');
+    throw new Fail(502,'local-offline','Cannot reach ' + name + ' on this computer.');
   } finally {
+    deadline?.close();
     res.off('close',onClose);
-    if (control) local.tasks.scheduler.switching = false;
+    stop.abort();
   }
 }

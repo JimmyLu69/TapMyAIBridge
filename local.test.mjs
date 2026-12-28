@@ -85,7 +85,7 @@ test('isolated local providers: SSE, model lifecycle, jobs, authorization, docum
   await once(temp,'listening');
   config.STRATA_BRIDGE_PORT=String(temp.address().port);
   await new Promise(r=>temp.close(r));
-  for (const file of ['bridge.mjs','tasks.mjs','local.mjs','pairing.mjs','downloads.mjs']) copyFileSync(new URL(file,import.meta.url),join(root,file));
+  for (const file of ['bridge.mjs','tasks.mjs','local.mjs','pairing.mjs','downloads.mjs','maintenance.mjs']) copyFileSync(new URL(file,import.meta.url),join(root,file));
   writeFileSync(join(root,'bridge-config.json'),JSON.stringify(config));
   config.TAPMYAI_MODEL_DOWNLOADS = '';
   const base = 'http://127.0.0.1:'+config.STRATA_BRIDGE_PORT;

@@ -18,7 +18,7 @@ Optional, self-hosted companion for TapMyAI on iOS. Connect to Ollama, LM Studio
 
 | 系统 | 安装包 | 解压后运行 | 登录时启动 |
 | --- | --- | --- | --- |
-| Windows 10/11 | [Windows ZIP](https://github.com/JimmyLu69/TapMyAIBridge/releases/latest/download/TapMyAIBridge-windows.zip) | 双击 `Install-Windows.cmd` | 当前用户计划任务 TapMyAIBridge |
+| Windows 10/11 | [Windows ZIP](https://github.com/JimmyLu69/TapMyAIBridge/releases/latest/download/TapMyAIBridge-windows.zip) | 双击 `Windows-GUI.cmd`，或运行 `Install-Windows.cmd` | 当前用户计划任务 TapMyAIBridge |
 | macOS | [macOS tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/latest/download/TapMyAIBridge-macos.tar.gz) | 双击 `Install-macOS.command`，或在解压目录运行 `sh install.sh` | 用户 LaunchAgent |
 | Linux | [Linux tar.gz](https://github.com/JimmyLu69/TapMyAIBridge/releases/latest/download/TapMyAIBridge-linux.tar.gz) | 在解压目录运行 `sh install.sh` | systemd 用户服务 |
 
@@ -29,9 +29,23 @@ Optional, self-hosted companion for TapMyAI on iOS. Connect to Ollama, LM Studio
 **Quick start in English**
 
 1. Start a model server on your computer and connect both devices to your own Tailscale network. For Strata, enable its API and set a key. Direct chat can also work without Bridge.
-2. Download the matching archive above and extract it. Double-click `Install-Windows.cmd` or `Install-macOS.command`. On Linux, open the extracted folder in a terminal and run `sh install.sh`. Use your desktop account without sudo. Choose the running services and confirm their ports.
+2. Download the matching archive above and extract it. Double-click `Windows-GUI.cmd` (or `Install-Windows.cmd` for a console) or `Install-macOS.command`. On Linux, open the extracted folder in a terminal and run `sh install.sh`. Use your desktop account without sudo. Choose the running services and confirm their ports.
 3. In TapMyAI, open **Connection settings → Scan to pair**. Check the computer and services before tapping **Agree and add**. The code works once and expires three minutes after creation. In the extracted folder, run `.\Install-Windows.cmd pair` in PowerShell or `sh install.sh pair` on macOS or Linux to replace it. Keep codes, keys, links and screenshots private.
 4. Keep your computer awake for queued tasks. Run `status` with the same launcher to check Bridge. Wait for tasks to finish before updating or uninstalling. Uninstall keeps your settings, keys and local data.
+
+## 2.1 · 电脑端维护 / Desktop maintenance
+
+**Windows**　解压整个 ZIP，双击 `Windows-GUI.cmd`。勾选要连接的服务，填入实际端口，点「安装」。已有安装会预选原来的服务；取消勾选再安装会停止提供该服务。多个模型服务不能共用一个监听端口。安装后点「配对手机」，在独立窗口扫码。二维码只在配对窗口显示。
+
+**连接失败**　先点「诊断」。Bridge 一栏检查手机连接入口，API 一栏检查模型服务；Strata 另有桌面端检查。上游要求身份验证时，只确认能连通，不发送密钥，也无法确认模型可用。诊断只从本机发起，手机上的 Tailscale 和防火墙仍需另行检查。
+
+**修复**　从同版或更新的完整安装包运行。保留已选服务、端口、密钥和任务记录，重新部署程序并注册用户登录启动项，再检查连接。如果原 Tailscale 地址已消失，会尝试识别新地址。不会把仅限本机的地址改成网络地址。缺少配置或密钥时先从备份恢复；不会自动重置密钥、修改防火墙或启动模型服务器。若最终诊断提示模型离线，请检查对应服务。
+
+**自动更新默认关闭**。用 `auto-on` 开启后，当前用户的任务计划程序、launchd 或 systemd 用户计时器会在当地时间每天中午检查 GitHub 正式版。检查会向 GitHub 发出网络请求，不发送聊天或配置。三个平台共用 ZIP 中的 Node.js 源码，更新器只用本地 Node 运行安装程序，不执行压缩包中的 Windows 启动器。校验发布地址、版本和 GitHub 给出的 SHA-256；这不等同于独立代码签名。只在发现新版本且 Bridge 空闲时安装。若正忙，下次计划运行时再试，也可手动更新。旧版首次升级仍需自己确认没有正在生成的普通对话。运行 `auto-off` 或卸载会取消每日任务。
+
+**流式回复**　等待首个数据块最多 5 分钟，之后连续 2 分钟没有新数据会中断。Bridge 不自动重发生成请求，以免生成两次。Strata 支持时可重新连接同一轮。电脑后台任务可重新查询，已收到的部分内容会尽量保留。
+
+**English**　Run `diagnose` to check each Bridge route and model server separately without sending a key. An authentication challenge only confirms reachability. Use `repair` from a complete package to reinstall the service without changing your keys. Restore missing keys from backup first. Use `update` to check GitHub for a newer stable release, or opt in to a daily noon check with `auto-on`. Turn it off with `auto-off`. The updater uses the shared Node sources in the Windows ZIP on all three platforms and checks the GitHub SHA-256 digest. Busy installations defer updates. Streams time out after five minutes without initial data or two minutes of inactivity thereafter. Requests are never replayed automatically.
 
 ## 扫码配对
 
@@ -105,6 +119,11 @@ Strata 模式依赖 Strata 的本机控制接口和 `~/.strata/data/state.json` 
 | 检查前提，不注册服务 | `.\Install-Windows.cmd check` | `sh install.sh check` |
 | 安装或更新 | `.\Install-Windows.cmd install` | `sh install.sh install` |
 | 检查监听与鉴权要求 | `.\Install-Windows.cmd status` | `sh install.sh status` |
+| 逐项诊断 | `.\Install-Windows.cmd diagnose` | `sh install.sh diagnose` |
+| 保留设置修复 | `.\Install-Windows.cmd repair` | `sh install.sh repair` |
+| 立即检查并更新 | `.\Install-Windows.cmd update` | `sh install.sh update` |
+| 开启每日更新 | `.\Install-Windows.cmd auto-on` | `sh install.sh auto-on` |
+| 关闭每日更新 | `.\Install-Windows.cmd auto-off` | `sh install.sh auto-off` |
 | 移除服务和程序 | `.\Install-Windows.cmd uninstall` | `sh install.sh uninstall` |
 
 运行 `check` 只会检查本机配置。安装后用 `status` 检查已选服务是否响应并要求认证，检查时不会发送 API 密钥。如果 Tailscale 地址变了，请重新运行安装程序，再用 TapMyAI 的「网络诊断」检查连接。
@@ -183,7 +202,7 @@ Bridge 2.0.1 与 TapMyAI 1.2 开始，手机先在前台向同一服务申请一
 
 ## 开发验证
 
-在仓库根目录运行 `node --test setup.test.mjs tasks.test.mjs local.test.mjs orchestration.test.mjs`。测试使用临时配置与回环服务器，不会安装服务。用 `node simulator-fixture.mjs` 可以启动临时模拟端点，按回车结束。用 `python3 package.py` 将三份安装包和校验清单写入 `dist/`。只会打包显式列出的文件。
+在仓库根目录运行 `python3 package.py && node --test`。测试使用临时配置与回环服务器，不会安装服务。用 `node simulator-fixture.mjs` 可以启动临时模拟端点，按回车结束。用 `python3 package.py` 将三份安装包和校验清单写入 `dist/`。只会打包显式列出的文件。
 
 ## 第三方代码
 

@@ -22,7 +22,24 @@ function value(input) {
   return typeof text === 'string' ? text : '';
 }
 
-export async function collect(response, update) {
+// Allow cold model loads before the first byte. Later reads share a sliding
+// idle deadline. Aborting a POST never implies it is safe to submit again.
+export function streamDeadline(controller, first = 300000, idle = 120000) {
+  const expire = () => controller.abort(new DOMException('Stream timed out', 'TimeoutError'));
+  let timer = setTimeout(expire, first);
+  let started = false;
+  return {
+    progress() {
+      if (started) return timer.refresh();
+      started = true;
+      clearTimeout(timer);
+      timer = setTimeout(expire, idle);
+    },
+    close() { clearTimeout(timer); }
+  };
+}
+
+export async function collect(response, update, progress = () => {}) {
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error('HTTP ' + response.status);
@@ -58,6 +75,7 @@ export async function collect(response, update) {
     let text = '', bytes = 0;
     const decoder = new TextDecoder();
     for await (const chunk of response.body) {
+      if (chunk.byteLength) progress();
       bytes += chunk.byteLength;
       if (bytes > limit * 4) throw new Error('size');
       text += decoder.decode(chunk,{stream:true});
@@ -104,6 +122,7 @@ export async function collect(response, update) {
   let afterCR = false;
   for await (const part of response.body.pipeThrough(new TextDecoderStream())) {
     if (!part) continue;
+    progress();
     let start = afterCR && part[0] === '\n' ? 1 : 0;
     afterCR = false;
     for (let i = start; i < part.length; i++) {
@@ -356,7 +375,8 @@ export class ComputerTasks {
   async execute({job, prompt, request, steps}) {
     const abort = new AbortController();
     this.active = { id: job.id, abort };
-    const timer = setTimeout(() => abort.abort(), 24 * 3600000);
+    const timer = setTimeout(() => abort.abort(new DOMException('Task timed out', 'TimeoutError')), 24 * 3600000);
+    let deadline;
     const start = Date.now();
     let saved = start, bytes = 0, estimated = false;
     try {
@@ -384,6 +404,7 @@ export class ComputerTasks {
         this.persist(job);
         const begin = Date.now(), prior = job.tokens;
         let chars = 0, reported = false;
+        deadline = streamDeadline(abort);
         const response = await fetch('http://' + target.apiHost + ':' + target.apiPort + '/v1/chat/completions', {
           method:'POST', signal:abort.signal, redirect:'error',
           headers:{'Content-Type':'application/json', ...(key ? {Authorization:'Bearer ' + key} : {}), Accept:'text/event-stream'},
@@ -406,7 +427,9 @@ export class ComputerTasks {
           job.estimated = estimated || !reported;
           job.updated = now();
           if (time - saved >= 2000) { this.persist(job); saved = time; }
-        });
+        }, deadline.progress);
+        deadline.close();
+        abort.signal.throwIfAborted();
         if (terminal(job.state)) return;
         if (job.limited) { job.state = 'interrupted'; break; }
         const text = visibleAnswer(job.content);
@@ -424,11 +447,13 @@ export class ComputerTasks {
     } catch (e) {
       if (!terminal(job.state)) {
         job.state = bytes ? 'interrupted' : 'failed';
+        if (abort.signal.reason?.name === 'TimeoutError') job.error = 'Stream timed out';
         if (/^HTTP \d+$/.test(e.message)) job.error = e.message;
         if (e.message === 'size') job.error = 'Output limit';
         if (e.message === 'empty') job.error = 'No answer';
       }
     } finally {
+      deadline?.close();
       clearTimeout(timer);
       job.updated = now();
       job.seconds = (Date.now() - start) / 1000;

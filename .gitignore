@@ -34,3 +34,17 @@
 !/Install-macOS.command
 !/install.sh
 !/package.py
+!/maintenance.mjs
+!/maintenance.test.mjs
+!/updater.mjs
+!/updater.test.mjs
+!/diagnostics.mjs
+!/diagnostics.test.mjs
+!/Windows-GUI.cmd
+!/Windows-GUI.ps1
+!/stream.test.mjs
+!/schedule.mjs
+!/schedule.test.mjs
+!/windows-gui.test.mjs
+!/package.test.mjs
+!/repair.test.mjs

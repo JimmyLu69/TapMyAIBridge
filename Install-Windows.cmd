@@ -4,7 +4,7 @@ set "BRIDGE_SETUP=%~dp0setup.mjs"
 set "BRIDGE_ACTION=%~1"
 if not defined BRIDGE_ACTION set "BRIDGE_ACTION=install"
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command ^
- "$ErrorActionPreference='Stop'; $action=$env:BRIDGE_ACTION; $tmp=$null; try {" ^
+ "$ErrorActionPreference='Stop'; $action=$env:BRIDGE_ACTION; if ($action -eq 'diagnose') { [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false) }; $tmp=$null; try {" ^
  "$bins=@((Join-Path $env:LOCALAPPDATA 'TapMyAIBridge\node.exe'),(Join-Path $env:LOCALAPPDATA 'StrataChatBridge\node.exe'),(Join-Path $env:LOCALAPPDATA 'Programs\Strata\node\node.exe'),(Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source));" ^
  "foreach ($bin in $bins) { if ($bin -and (Test-Path -LiteralPath $bin)) { $v=(& $bin --version); if ($v -match '^v(\d+)\.' -and [int]$Matches[1] -ge 22) { & $bin $env:BRIDGE_SETUP $action; exit $LASTEXITCODE } } };" ^
  "$arch=$env:PROCESSOR_ARCHITECTURE; if($env:PROCESSOR_ARCHITEW6432){$arch=$env:PROCESSOR_ARCHITEW6432};" ^
