@@ -147,7 +147,9 @@ export function configuration(env, old, host, userHome) {
 function command(file, args, env = {}) {
   const result = spawnSync(file, args, {encoding:'utf8', timeout:30000, env:{ ...process.env, ...env }});
   if (result.error || result.status !== 0) {
-    throw new Error(file + ': ' + (result.error?.message || result.stderr.trim() || 'service command failed'));
+    const phase = env.BRIDGE_ACTION ? 'Windows task ' + env.BRIDGE_ACTION : file;
+    throw new Error(phase + ': ' + (result.error?.message || result.stderr?.trim() ||
+      'service command failed (exit ' + (result.signal || result.status) + ')'));
   }
   return result.stdout.trim();
 }
@@ -179,19 +181,21 @@ function windows(action, node, script) {
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $name = $env:BRIDGE_TASK
+# A missing task is normal on first install. Do not suppress scheduler errors.
+$tasks = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop)
 if ($env:BRIDGE_ACTION -eq 'check') {
   $other = if ($name -eq 'TapMyAIBridge') { 'StrataChatBridge' } else { 'TapMyAIBridge' }
-  if (Get-ScheduledTask -TaskName $other -TaskPath '\' -ErrorAction SilentlyContinue) {
+  if ($tasks | Where-Object TaskName -eq $other) {
     throw "Another Bridge task exists ($other). Check the migration guide."
   }
 }
-$current = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
+$current = $tasks | Where-Object TaskName -eq $name
 if ($current -and $current.Description -ne $env:BRIDGE_MARKER) {
   throw "An older or unrelated task exists ($name). Stop and unregister it before migrating."
 }
 if ($env:BRIDGE_ACTION -eq 'check') {
   if ($current) { $current.Actions[0].Execute }
-  return
+  exit 0
 }
 if ($current) {
   Stop-ScheduledTask -InputObject $current
@@ -199,7 +203,7 @@ if ($current) {
     Unregister-ScheduledTask -InputObject $current -Confirm:$false
   }
 }
-if ($env:BRIDGE_ACTION -ne 'install') { return }
+if ($env:BRIDGE_ACTION -ne 'install') { exit 0 }
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $action = New-ScheduledTaskAction -Execute $env:BRIDGE_NODE -Argument ('"' + $env:BRIDGE_SCRIPT + '"') -WorkingDirectory (Split-Path $env:BRIDGE_SCRIPT)
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user

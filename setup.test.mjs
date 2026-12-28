@@ -274,3 +274,22 @@ test('Rollback moves newly added modules out of the live directory even with an 
     assert.deepEqual(readdirSync(root),[]);
   } finally { if (reader !== undefined) closeSync(reader); }
 });
+
+test('Windows task preflight accepts an absent task but rejects conflicts and scheduler faults', t => {
+  const shell = process.platform === 'win32' ? 'powershell.exe' : process.env.GUI_TEST_PWSH;
+  if (!shell) return t.skip('PowerShell unavailable');
+  const source = readFileSync(new URL('setup.mjs',import.meta.url),'utf8');
+  const ps = source.split('function windows(')[1].split('String.raw`')[1].split('`')[0];
+  const run = body => spawnSync(shell,['-NoProfile','-NonInteractive','-Command',
+    'function Get-ScheduledTask { [CmdletBinding()]param([string]$TaskPath,[string]$TaskName) ' +
+    'if ($TaskName) { Write-Error missing; return }; ' + body + ' }\n' + ps],
+    {encoding:'utf8',env:{...process.env,BRIDGE_ACTION:'check',BRIDGE_TASK:'TapMyAIBridge',BRIDGE_MARKER:'managed'}});
+  const empty = run('return');
+  assert.equal(empty.status,0,empty.stderr);
+  assert.equal(empty.stdout.trim(),'');
+  const current = run("[pscustomobject]@{TaskName='TapMyAIBridge';Description='managed';Actions=@(@{Execute='node.exe'})}");
+  assert.equal(current.status,0,current.stderr);
+  assert.equal(current.stdout.trim(),'node.exe');
+  for (const body of ["throw 'scheduler inaccessible'", "[pscustomobject]@{TaskName='StrataChatBridge'}",
+    "[pscustomobject]@{TaskName='TapMyAIBridge';Description='foreign'}"]) assert.equal(run(body).status,1);
+});
