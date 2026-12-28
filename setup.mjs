@@ -304,9 +304,6 @@ function show(config, preview = false) {
 
 const source = ['schedule.mjs','maintenance.mjs','diagnostics.mjs','updater.mjs','bridge.mjs','tasks.mjs','local.mjs','pairing.mjs','downloads.mjs','qrcode.mjs','QR-LICENSE','setup.mjs','LICENSE'];
 
-// Keep the old installation running until every new file is ready on the same
-// volume. Only the installer-owned code and configuration take part in the
-// swap. User keys, task records, backups and logs never enter the staging area.
 // Windows can still list a delete-pending directory after rm returns.
 export async function removeStage(stage, remove = rm, list = readdir) {
   const parent = dirname(stage);
@@ -323,6 +320,23 @@ export async function removeStage(stage, remove = rm, list = readdir) {
   }
 }
 
+// Move rejected files off their live paths before restoring backups. On
+// Windows an unlink can leave the old name occupied by an open handle.
+async function rollbackMove(from, to) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (error) {
+      if (attempt >= 6 || !['EBUSY','EPERM','EACCES'].includes(error.code)) throw error;
+      await wait(25 * 2 ** attempt);
+    }
+  }
+}
+
+// Keep the old installation running until every new file is ready on the same
+// volume. Only the installer-owned code and configuration take part in the
+// swap. User keys, task records, backups and logs never enter the staging area.
 export async function activateInstallation(directory, files, operations) {
   const stage = mkdtempSync(join(directory,'.update-'));
   const moved = [];
@@ -361,8 +375,11 @@ export async function activateInstallation(directory, files, operations) {
     }
     for (const {path,backup,installed} of moved.reverse()) {
       try {
-        if (installed) rmSync(path,{force:true});
-        if (backup) renameSync(backup,path);
+        if (installed) await rollbackMove(path,join(stage,basename(path)));
+        if (backup) await rollbackMove(backup,path);
+        else if ((await readdir(directory)).includes(basename(path))) {
+          throw new Error('Rollback left an unexpected file: ' + basename(path));
+        }
       } catch (error) { issues.push(error.message); }
     }
     if (stopped && !issues.length) {

@@ -93,6 +93,10 @@ test('Staging, service registration and startup failures preserve the old instal
     const op = name => () => {
       calls.push(name);
       assert.equal(read('bridge.mjs'),['start','verify','cancel'].includes(name) ? 'new' : 'old');
+      if (name==='restore') {
+        assert(!readdirSync(root).includes('added.mjs'));
+        assert.equal(read('bridge-config.json'),'old config');
+      }
       if (failure===name) throw new Error('fixture '+name);
     };
     const install = activateInstallation(root,failure==='copy' ? [...files,{name:'extra',from:join(root,'missing')}] : files,
@@ -248,4 +252,25 @@ test('Staging cleanup retries a busy handle and a pending directory deletion', a
   }, async () => attempts < 3 ? ['.update-fixture'] : []);
   assert.equal(attempts, 3);
   await assert.rejects(removeStage(stage, async () => { throw new Error('disk error'); }), /disk error/);
+});
+
+test('Rollback moves newly added modules out of the live directory even with an open reader', async t => {
+  const {openSync, closeSync} = await import('node:fs');
+  const root = mkdtempSync(join(tmpdir(),'bridge reader '));
+  t.after(() => rmSync(root,{recursive:true,force:true,maxRetries:5}));
+  let reader;
+  try {
+    await assert.rejects(activateInstallation(root,[{name:'added.mjs',text:'new'}],{
+      stop(){}, ready(){}, start(){ reader=openSync(join(root,'added.mjs'),'r'); },
+      verify(){throw new Error('offline');}, cancel(){},
+      restore(){
+        assert(!readdirSync(root).includes('added.mjs'));
+        const stage = readdirSync(root).find(name=>name.startsWith('.update-'));
+        assert.equal(readFileSync(join(root,stage,'added.mjs'),'utf8'),'new');
+        closeSync(reader);
+        reader = undefined;
+      }
+    }), /Restored the previous Bridge installation|已恢复到之前的 Bridge 版本/);
+    assert.deepEqual(readdirSync(root),[]);
+  } finally { if (reader !== undefined) closeSync(reader); }
 });
