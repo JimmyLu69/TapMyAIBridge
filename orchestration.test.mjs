@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { setTimeout as wait } from 'node:timers/promises';
-import { issuePairing, redeemPairing } from './pairing.mjs';
+import { issuePairing, redeemPairing, deviceID, devices, revoke } from './pairing.mjs';
 import { phoneKey } from './local.mjs';
 import { visibleAnswer } from './tasks.mjs';
 import { pairingArt } from './setup.mjs';
@@ -35,7 +35,15 @@ test('pairing is scoped, expires, rotates, and contains no reusable key', t => {
   assert.throws(() => issuePairing(dir,config,'jan'));
   const current = issuePairing(dir,config).split('/').at(-1);
   assert.throws(() => claim(token));
-  assert.deepEqual(claim(current),{entries:[{service:'ollama',key:'secret'}]});
+  const [{service,key}] = claim(current).entries;
+  assert.equal(service,'ollama');
+  assert.notEqual(key,'secret');
+  const [device] = devices(dir);
+  assert.equal(deviceID(dir,service,key),device.id);
+  assert.equal(deviceID(dir,'lmstudio',key),undefined);
+  assert.equal(deviceID(dir,service,key,device.expires),undefined);
+  assert(!readFileSync(join(dir,'.device-'+device.id),'utf8').includes(key));
+  assert.throws(()=>revoke(dir,'../bridge.mjs'));
   assert.throws(() => claim(current));
 });
 
@@ -97,7 +105,17 @@ test('isolated pair, shared queue, context, service permits, multi-engine report
     config[name==='strata'?'STRATA_API_PORT':'TAPMYAI_'+name.toUpperCase()+'_PORT'] = String(server.address().port);
   }
   let load;
-  const control = http.createServer((req,res) => {
+  let turn;
+  const control = http.createServer(async (req,res) => {
+    if (req.url === '/api/chats/old') return res.end(JSON.stringify({rev:1,session:{id:'old',messages:[],preferences:{mode:'bypass'}}}));
+    if (req.url === '/api/workspaces') return res.end('{"workspaces":[]}');
+    if (req.url === '/api/chat/stream') {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      turn = JSON.parse(raw);
+      res.writeHead(200,{'Content-Type':'text/event-stream'});
+      return res.end('data: [DONE]\n\n');
+    }
     if (req.url === '/api/native/operations' && req.method === 'POST') {
       load = {id:'test-load',kind:'load',state:'running',model:'demo'};
       return res.end(JSON.stringify(load));
@@ -127,7 +145,29 @@ test('isolated pair, shared queue, context, service permits, multi-engine report
   assert.equal((await call(null,'/bridge/pair',pairing,{Origin:'https://example.org'})).status,403);
   const claims = await Promise.all([1,2].map(()=>call(null,'/bridge/pair',pairing)));
   assert.deepEqual(claims.map(r=>r.status).sort(),[200,403]);
-  assert.deepEqual((await claims.find(r=>r.ok).json()).entries,names.map(service=>({service,key:keys[service]})));
+  const sharedKey = keys.strata;
+  const first = (await claims.find(r=>r.ok).json()).entries;
+  const second = (await (await call(null,'/bridge/pair',{services:names,token:issuePairing(dir,config).split('/').at(-1)})).json()).entries;
+  assert.equal(devices(dir).length,2);
+  for (const {service,key} of second) {
+    assert.notEqual(keys[service],key);
+    keys[service]=key;
+  }
+  const oldAuth = {Authorization:'Bearer '+first[0].key};
+  assert.equal((await call('ollama','/bridge/health',null,oldAuth)).status,200);
+  assert.equal((await call('lmstudio','/bridge/health',null,oldAuth)).status,401);
+  revoke(dir,deviceID(dir,'ollama',first[0].key));
+  for (const {service,key} of first)
+    assert.equal((await call(service,'/v1/models',null,{Authorization:'Bearer '+key})).status,401);
+  writeFileSync(join(dir,'.devices-only'),'1');
+  assert.equal((await call('strata','/v1/models',null,{'x-api-key':sharedKey,Authorization:''})).status,401);
+  const unsafe = {chatId:'old',mode:'bypass',message:'hello'};
+  for (const path of ['mode','stream','command'])
+    assert.equal((await call('strata','/bridge/agent/'+path,unsafe)).status,400);
+  assert.equal((await call('strata','/bridge/chats',{id:'old',preferences:{mode:'bypass'}})).status,400);
+  assert.equal((await call('strata','/bridge/agent/stream',{chatId:'old',message:'/mode bypass'})).status,403);
+  assert.equal((await call('strata','/bridge/agent/stream',{chatId:'old',message:'hello'})).status,200);
+  assert.equal(turn.mode,'manual');
   assert.equal((await call('strata','/v1/models')).status,200);
   assert.equal((await call('strata','/v1/files')).status,404);
   const task = (name,suffix='',body) => call(name,'/bridge/tasks'+suffix,body);
@@ -277,4 +317,31 @@ test('optional downloads accept only catalog names, aggregate progress and handl
   for (let i=0;i<50 && q.transfer;i++) await wait(20);
   assert(!q.transfer);
   assert.equal(store.jobs.size,0);
+});
+
+test('desktop CLI lists and revokes only the selected pairing without printing secrets', async t => {
+  const {execFileSync} = await import('node:child_process');
+  const home = temporary(t);
+  const dir = join(home,process.platform === 'win32' ? 'TapMyAIBridge' : '.tapmyai-bridge');
+  mkdirSync(dir);
+  writeFileSync(join(dir,'.managed'),'TapMyAIBridge managed install v1');
+  const run = action => execFileSync(process.execPath,['setup.mjs',action],{
+    cwd:new URL('.',import.meta.url),encoding:'utf8',
+    env:{...process.env,HOME:home,LOCALAPPDATA:home,USERPROFILE:home}
+  });
+  const config = {STRATA_BRIDGE_HOST:'127.0.0.1',STRATA_BRIDGE_PORT:'47835',TAPMYAI_SERVICES:'ollama'};
+  const pair = () => redeemPairing(dir,'127.0.0.1',47835,{
+    token:issuePairing(dir,config).split('/').at(-1),services:['ollama']
+  },()=> 'private',Error).entries[0].key;
+  const first = pair(), second = pair();
+  const id = deviceID(dir,'ollama',first);
+  const listing = run('devices');
+  assert(listing.includes(id) && !listing.includes(first) && !listing.includes(second));
+  run('devices-only');
+  assert.equal(readFileSync(join(dir,'.devices-only'),'utf8'),'1');
+  run('revoke-'+id);
+  assert(!deviceID(dir,'ollama',first));
+  assert(deviceID(dir,'ollama',second));
+  run('allow-shared');
+  assert.throws(()=>readFileSync(join(dir,'.devices-only')),{code:'ENOENT'});
 });

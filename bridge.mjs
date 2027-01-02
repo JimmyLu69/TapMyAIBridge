@@ -14,8 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { ComputerQueue, ComputerTasks, machine } from './tasks.mjs';
 import { services, settingsForLocal, localServices, localStatus, forward, relay } from './local.mjs';
 import { activity } from './maintenance.mjs';
-import { redeemPairing } from './pairing.mjs';
-const VERSION = '2.1.0';
+import { redeemPairing, deviceID, activeDevice } from './pairing.mjs';
+const VERSION = '2.2.0';
 const DIR = dirname(fileURLToPath(import.meta.url));
 process.umask(0o077);
 const CONFIG = join(DIR, 'bridge-config.json');
@@ -88,7 +88,9 @@ async function requireKey(req, provider) {
   const h = req.headers.authorization;
   const bearer = typeof h === 'string' && /^Bearer /i.test(h) ? h.slice(7).trim() : '';
   const a = same(bearer, key), b = same(req.headers['x-api-key'], key);
-  if (!(a || b)) throw new Fail(401, provider ? 'bad-local-key' : 'bad-key', 'Invalid API key');
+  const service = provider?.name ?? 'strata';
+  req.deviceID = deviceID(DIR,service,bearer) ?? deviceID(DIR,service,req.headers['x-api-key']);
+  if (!req.deviceID && (!(a || b) || existsSync(join(DIR,'.devices-only')))) throw new Fail(401, provider ? 'bad-local-key' : 'bad-key', 'Invalid API key');
   return provider ? undefined : key;
 }
 
@@ -638,7 +640,7 @@ function deleteChat(id, req) {
 // ======================= 1.2.0: agent turns, approvals, commands =======================
 const MODES = [
   { value: 'chat', label: 'Chat only' }, { value: 'manual', label: 'Ask first' },
-  { value: 'plan', label: 'Read only' }, { value: 'bypass', label: 'Auto' },
+  { value: 'plan', label: 'Read only' },
 ];
 const MODE_VALUES = MODES.map(m => m.value);
 const THINKING_STORED = ['Off', 'Low', 'Medium', 'High', 'Max', 'X-High'];
@@ -743,7 +745,7 @@ async function prepareTurn(id, body, out) {
 }
 function turnFields(body) {
   const out = {};
-  if (body.mode !== undefined) { if (!MODE_VALUES.includes(body.mode)) throw new Fail(400, 'bad-mode', 'mode is chat, manual, plan or bypass.'); out.mode = body.mode; }
+  if (body.mode !== undefined) { if (!MODE_VALUES.includes(body.mode)) throw new Fail(400, 'bad-mode', 'mode is chat, manual or plan.'); out.mode = body.mode; }
   if (body.thinking !== undefined) {
     const t = THINKING_STORED.find(x => x.toLowerCase() === str(body.thinking).toLowerCase());
     if (!t) throw new Fail(400, 'bad-thinking', 'thinking is Off, Low, Medium, High, Max or X-High.');
@@ -786,6 +788,8 @@ async function agentStream(body, { attach = false } = {}) {
     if (!message) throw new Fail(400, 'bad-message', 'message is required');
     if (message.length > 400000) throw new Fail(413, 'too-big', 'The message is too long.');
     if (/^\/loop(?:\s|$)/i.test(message)) throw new Fail(400, 'desktop-only', '/loop only works in Strata\'s window on the computer.');
+    if (/^\/(?:bypass|auto|mode|permissions)(?:\s|$)/i.test(message))
+      throw new Fail(403,'desktop-only','Change tool permissions on the computer.');
     out.message = message;
   }
   await prepareTurn(id, body, out);
@@ -813,7 +817,7 @@ async function approve(body) {
 async function stopTurn(body) { const id = needChatId(body); log('stop turn ' + id); return strata('POST', '/api/chat/stop', { body: { sessionId: id }, timeout: 120000 }); }
 async function switchMode(body) {
   const id = needChatId(body);
-  if (!['manual', 'plan', 'bypass'].includes(body?.mode)) throw new Fail(400, 'bad-mode', 'mode is manual, plan or bypass.');
+  if (!['manual', 'plan'].includes(body?.mode)) throw new Fail(400, 'bad-mode', 'mode is manual or plan.');
   return strata('POST', '/api/chat/mode', { body: { sessionId: id, mode: body.mode } });
 }
 
@@ -863,7 +867,7 @@ function pickPrefs(body) {
 function cleanPreferences(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Fail(400, 'bad-preferences', 'preferences must be an object.');
   const out = {};
-  if (value.mode !== undefined) { if (!MODE_VALUES.includes(value.mode)) throw new Fail(400, 'bad-preferences', 'mode is chat, manual, plan or bypass.'); out.mode = value.mode; }
+  if (value.mode !== undefined) { if (!MODE_VALUES.includes(value.mode)) throw new Fail(400, 'bad-preferences', 'mode is chat, manual or plan.'); out.mode = value.mode; }
   if (value.thinking !== undefined) {
     const t = THINKING_STORED.find(x => x.toLowerCase() === str(value.thinking).toLowerCase());
     if (!t) throw new Fail(400, 'bad-preferences', 'thinking is Off, Low, Medium, High, Max or X-High.');
@@ -967,8 +971,11 @@ function send(res, status, value) {
 // Disconnecting the reader must never cancel or resubmit the inference.
 // iOS background downloads follow redirects automatically. Authorize one
 // read of one status-only receipt without handing the system a server key.
+function stillAuthorized(device) {
+  return device ? activeDevice(DIR,device) : !existsSync(join(DIR,'.devices-only'));
+}
 const receiptTickets = new Map();
-function issueReceiptTicket(tasks, id) {
+function issueReceiptTicket(tasks, id, device) {
   tasks.open();
   const job = tasks.read(id);
   const time = Date.now();
@@ -977,7 +984,7 @@ function issueReceiptTicket(tasks, id) {
   }
   if (receiptTickets.size >= 256) throw new Fail(429, 'busy', 'Too many outstanding receipts.');
   const token = randomBytes(32).toString('base64url');
-  receiptTickets.set(token, { tasks, id:job.id, job:new WeakRef(job), expires:time + 600000 });
+  receiptTickets.set(token, { tasks, device, id:job.id, job:new WeakRef(job), expires:time + 600000 });
   return { token };
 }
 function useReceiptTicket(req, tasks, method, path) {
@@ -985,7 +992,7 @@ function useReceiptTicket(req, tasks, method, path) {
   if (!auth?.startsWith('TapMyAIReceipt ')) return null;
   const token = auth.slice('TapMyAIReceipt '.length);
   const entry = receiptTickets.get(token);
-  if (!entry || entry.tasks !== tasks || entry.expires <= Date.now() || method !== 'GET' ||
+  if (!entry || !stillAuthorized(entry.device) || entry.tasks !== tasks || entry.expires <= Date.now() || method !== 'GET' ||
       path !== '/bridge/tasks/' + entry.id + '/receipt') {
     throw new Fail(401, 'bad-receipt', 'Request a new status ticket.');
   }
@@ -1030,14 +1037,14 @@ function receipt(job) {
 // Short-lived, one-use workflow permits. The phone authenticates separately
 // to every selected service. No API keys are copied into a workflow payload.
 const permits = new Map();
-function permit(jobID, owner, service) {
+function permit(jobID, owner, service, device) {
   if (typeof jobID !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(jobID) ||
       typeof owner !== 'string' || !(local.has(owner) || (owner === 'strata' && strataEnabled)) || owner === service)
     throw new Fail(400,'bad-grant','Invalid workflow destination.');
   for (const [key,entry] of permits) if (entry.expires <= Date.now()) permits.delete(key);
   if (permits.size >= 256) throw new Fail(429,'busy','Too many authorizations.');
   const grant = randomUUID();
-  permits.set(grant,{jobID,owner,service,expires:Date.now()+120000});
+  permits.set(grant,{device,jobID,owner,service,expires:Date.now()+120000});
   return { grant };
 }
 function workflow(body, owner) {
@@ -1055,7 +1062,7 @@ function workflow(body, owner) {
     if (service !== owner) {
       const grant = body.grants?.[service];
       const auth = permits.get(grant);
-      if (!auth || auth.service !== service || auth.owner !== owner ||
+      if (!auth || !stillAuthorized(auth.device) || auth.service !== service || auth.owner !== owner ||
           auth.jobID !== body.id || auth.expires <= Date.now()) throw deny();
       used.add(grant);
     }
@@ -1088,7 +1095,7 @@ async function route(req, method, path, query, key, provider) {
   }
   if (path === '/bridge/tasks/grant' && method === 'POST') {
     const body = await readBody(req,4096);
-    return permit(body?.id,body?.owner,provider?.name ?? 'strata');
+    return permit(body?.id,body?.owner,provider?.name ?? 'strata',req.deviceID);
   }
   if (method === 'POST' && ['/bridge/tasks','/bridge/tasks/context','/bridge/tasks/workflow'].includes(path)) {
     tasks.open();
@@ -1106,7 +1113,7 @@ async function route(req, method, path, query, key, provider) {
     return tasks.snapshot(tasks.submit(body, provider ? provider.upstreamKey() : key, {context:context ? body : undefined}));
   }
   const ticket = /^\/bridge\/tasks\/([0-9a-f-]{36})\/receipt-ticket$/i.exec(path);
-  if (method === 'POST' && ticket) return issueReceiptTicket(tasks, ticket[1]);
+  if (method === 'POST' && ticket) return issueReceiptTicket(tasks, ticket[1], req.deviceID);
   const task = /^\/bridge\/tasks\/([0-9a-f-]{36})(\/cancel|\/receipt)?$/i.exec(path);
   if (task) {
     tasks.open();

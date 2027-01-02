@@ -104,8 +104,8 @@ test('PowerShell dispatch against an isolated mock installer', t => {
       throw 'invalid input accepted'
     }
     $env:LOCALAPPDATA = $pwd.Path
-    "const VERSION = '2.1.0';" | Set-Content ./TapMyAIBridge/bridge.mjs
-    if ((Get-InstalledVersion) -ne '2.1.0') { throw 'version' }
+    "const VERSION = '2.2.0';" | Set-Content ./TapMyAIBridge/bridge.mjs
+    if ((Get-InstalledVersion) -ne '2.2.0') { throw 'version' }
     Write-Output 'dispatch verified'
   `;
 

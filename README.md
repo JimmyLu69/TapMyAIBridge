@@ -33,7 +33,7 @@ Optional, self-hosted companion for TapMyAI on iOS. Connect to Ollama, LM Studio
 3. In TapMyAI, open **Connection settings → Scan to pair**. Check the computer and services before tapping **Agree and add**. The code works once and expires three minutes after creation. In the extracted folder, run `.\Install-Windows.cmd pair` in PowerShell or `sh install.sh pair` on macOS or Linux to replace it. Keep codes, keys, links and screenshots private.
 4. Keep your computer awake for queued tasks. Run `status` with the same launcher to check Bridge. Wait for tasks to finish before updating or uninstalling. Uninstall keeps your settings, keys and local data.
 
-## 2.1 · 电脑端维护 / Desktop maintenance
+## 2.2 · 电脑端维护 / Desktop maintenance
 
 **Windows**　解压整个 ZIP，双击 `Windows-GUI.cmd`。勾选要连接的服务，填入实际端口，点「安装」。已有安装会预选原来的服务；取消勾选再安装会停止提供该服务。多个模型服务不能共用一个监听端口。安装后点「配对手机」，在独立窗口扫码。二维码只在配对窗口显示。
 
@@ -53,7 +53,26 @@ Optional, self-hosted companion for TapMyAI on iOS. Connect to Ollama, LM Studio
 
 - 配对码 3 分钟内有效，只能兑换一次。重新生成会立即使旧码失效。手机可以只选其中几个服务。若只需连接一个服务，建议用下方的单服务命令。
 - 在**解压目录**重新生成配对码。Windows PowerShell 运行 `.\Install-Windows.cmd pair`，macOS 或 Linux 运行 `sh install.sh pair`。只配对 Ollama 时将 `pair` 换成 `pair-ollama`，其他服务按下表替换。终端过窄时请放宽窗口或粘贴链接。
-- 二维码中只有地址、服务标识和临时随机码，电脑只保存临时码的摘要。确认后，手机在 Tailscale 内向该电脑的 `POST /bridge/pair` 兑换密钥并存入钥匙串。Strata 使用现有 API Key，其他服务使用各自的 Bridge 密钥。已经兑换的密钥不会随配对码过期。若泄露，请在电脑上更换相应密钥并重新配对。
+- 二维码中只有地址、服务标识和临时随机码，电脑只保存临时码的摘要。确认后，手机在 Tailscale 内向该电脑的 `POST /bridge/pair` 兑换密钥并存入钥匙串。从 2.2.0 起，每次扫码都给每项服务签发独立的 180 天密钥，电脑只保留设备编号、时间、服务名和密钥摘要。到期后需重新扫码。
+
+### 在电脑上移除设备（需要 2.2.0 或更新版本）
+
+在解压目录运行下表命令。每次扫码对应一条记录，可按配对时间和服务识别。请记下设备编号，不要记录密钥。
+
+| 操作 | Windows PowerShell | macOS / Linux |
+|---|---|---|
+| 查看设备 | `.\Install-Windows.cmd devices` | `sh install.sh devices` |
+| 移除设备（把 ID 换成 16 位编号） | `.\Install-Windows.cmd revoke-ID` | `sh install.sh revoke-ID` |
+| 拒绝共享密钥 | `.\Install-Windows.cmd devices-only` | `sh install.sh devices-only` |
+
+移除后，该次配对的所有服务都会拒绝新请求，未使用的任务回执和工作流授权也会失效。已开始的流和任务不会被中断。同一台手机若扫过多次，请移除它的每条记录。
+
+旧版扫码和手动填写的共享密钥默认继续有效，无法逐台撤销。先给可信设备重新配对并验证，再运行 `devices-only`。重新扫码可能新增服务器，旧聊天仍属于原连接，请保留原配置。需要恢复共享密钥时使用 `allow-shared`，此前流出的共享密钥也会恢复访问。若 Strata API Key 泄露，还需在 Strata 中轮换，Bridge 无法禁用直连。
+
+手机不能开启 `bypass`（自动执行工具）。旧对话继续时默认改用逐次询问，不改写桌面历史。自动模式仅限在电脑上使用。持有有效凭据的客户端仍可逐项批准工具，请限制 Tailscale 访问。
+
+**Device access (2.2.0+)** Each scan issues separate 180-day keys per service. Run the installer with `devices` to list IDs, then `revoke-ID` to block new requests from one pairing. Existing streams and jobs continue. After re-pairing all trusted phones, run `devices-only` to block legacy shared credentials. Use `allow-shared` to restore them. Rotate exposed upstream keys separately. Phones cannot select `bypass`. Older automatic conversations resume in manual mode.
+
 - 新增服务器默认关闭桌面对话同步。同地址同密钥的已存连接会沿用原有设置。已有的直连配置可以继续使用。Strata 通过 Bridge 配对时的 Base URL 是 `http://100.x.x.x:47835/v1`，Bridge 地址为 `http://100.x.x.x:47835`，两个地址均使用 Bridge 端口。
 - 安装器只为已启用的服务发码。`install-ollama` 只展示 Ollama 的码，`pair` 展示全部已启用服务。没有相机权限也可以手动添加。
 
@@ -100,7 +119,7 @@ $env:TAPMYAI_VLLM_PORT = '8001'
 
 ## 权限与数据
 
-**仅供自己可信的设备使用。** 能访问 Bridge 并持有 Strata API Key 的客户端可读取、更新和删除对话，控制本机模型和桌面助手，进行工具审批，并读取你开放的资料。请在 Tailscale 中限制访问设备，请勿把服务端口转发到公网。Bridge 通过 HTTP 在 Tailscale 内工作，自己不提供 TLS。仅支持本机 Tailscale IPv4 或本地测试地址 127.0.0.1，不监听所有网卡。
+**仅供自己可信的设备使用。** 能访问 Bridge 并持有 Strata 服务有效凭据的客户端可读取、更新和删除对话，控制本机模型和桌面助手，进行工具审批，并读取你开放的资料。请在 Tailscale 中限制访问设备，请勿把服务端口转发到公网。Bridge 通过 HTTP 在 Tailscale 内工作，自己不提供 TLS。仅支持本机 Tailscale IPv4 或本地测试地址 127.0.0.1，不监听所有网卡。
 
 Strata 模式依赖 Strata 的本机控制接口和 `~/.strata/data/state.json` 中的 `serving.apiKey`。每次请求重新读取密钥。不同 Strata 版本的内部接口可能变化。聊天备份、图片缓存、任务输出与日志在安装目录以明文保存。后台任务保存规则见下文。不要公开安装目录或提交它的内容。
 
@@ -108,7 +127,7 @@ Strata 模式依赖 Strata 的本机控制接口和 `~/.strata/data/state.json` 
 
 从 v1.8.0 起，两端删除需要新版手机端传入已确认的会话版本和安装标识。Bridge 检查版本、运行状态并备份，再次检查后向 Strata 提交删除。若版本变化，手机取消删除并重新拉取会话。旧客户端的无版本删除会被拒绝。请同时更新手机端和 Bridge。最终的原子条件删除仍取决于 Strata 是否接受版本条件。
 
-从 v1.7.1 起，Bridge 使用安装目录中的 `.sync-id` 和 Strata 数据目录区分电脑。更新时保留此文件，换电脑时另建服务器。新版手机端会在同步时核对标识，Bridge 也会拒绝标识不符的写入。标识用于防止误操作，认证仍使用 Strata API Key。
+从 v1.7.1 起，Bridge 使用安装目录中的 `.sync-id` 和 Strata 数据目录区分电脑。更新时保留此文件，换电脑时另建服务器。新版手机端会在同步时核对标识，Bridge 也会拒绝标识不符的写入。标识用于防止误操作，认证使用设备密钥或兼容模式下的 Strata API Key。
 
 ## 检查、升级和卸载
 

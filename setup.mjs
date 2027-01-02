@@ -11,7 +11,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { createInterface } from 'node:readline/promises';
 import { services, defaults, settingsForLocal, phoneKey } from './local.mjs';
 
-import { issuePairing } from './pairing.mjs';
+import { issuePairing, devices, revoke } from './pairing.mjs';
 import { maintain, requireIdle } from './maintenance.mjs';
 import { diagnose } from './diagnostics.mjs';
 import { updateAction } from './updater.mjs';
@@ -463,9 +463,10 @@ async function main() {
   const add = !silent && requested.startsWith('install-') ? requested.slice(8) : undefined;
   if (add !== undefined && add !== 'strata' && !Object.hasOwn(defaults, add)) throw new Error('Unknown local service.');
   const action = (add || silent) ? 'install' : requested.startsWith('pair-') ? 'pair' : requested;
-  if (!['install','uninstall','pair','status','check','help','diagnose','repair','update','auto-on','auto-off'].includes(action)) throw new Error('Use install, pair, status, check, uninstall or help.');
+  const removing = /^revoke-([a-f0-9]{16})$/.exec(requested);
+  if (!removing && !['devices','devices-only','allow-shared','install','uninstall','pair','status','check','help','diagnose','repair','update','auto-on','auto-off'].includes(action)) throw new Error('Use install, pair, status, check, uninstall or help.');
   if (action === 'help') {
-    console.log('TapMyAI Bridge | install | pair | pair-ollama | check | status | diagnose | repair | update | auto-on | auto-off | uninstall');
+    console.log('TapMyAI Bridge | devices | revoke-ID | devices-only | allow-shared | install | pair | pair-ollama | check | status | diagnose | repair | update | auto-on | auto-off | uninstall');
     console.log(say('Use check to verify settings without installing. Use pair to get a new code. Uninstall keeps your data and keys.',
       'check 只检查配置，不会安装服务。pair 生成新的配对码。uninstall 卸载服务，保留数据和密钥。'));
     return;
@@ -477,6 +478,27 @@ async function main() {
   const managed = join(dir,'.managed');
   const installed = existsSync(managed) && lstatSync(managed).isFile() && readFileSync(managed,'utf8') === marker;
   if (!installed && existsSync(dir)) throw new Error('Existing unmanaged directory. Back it up and move it first: ' + dir);
+  if (action === 'devices-only' || action === 'allow-shared') {
+    if (!installed) throw Error('Bridge is not installed.');
+    const flag = join(dir,'.devices-only');
+    if (action === 'devices-only') {
+      if (!devices(dir).some(row => row.expires > Date.now())) throw Error('Pair a device first.');
+      if (!existsSync(flag)) writeFileSync(flag,'1',{flag:'wx',mode:0o600});
+    } else rmSync(flag,{force:true});
+    return console.log(action);
+  }
+  if (action === 'devices' || removing) {
+    if (!installed) throw Error('Bridge is not installed.');
+    if (removing) {
+      revoke(dir,removing[1]);
+      return console.log(say('Device removed.', '已移除设备。'));
+    }
+    const rows = devices(dir);
+    if (!rows.length) console.log(say('No individual pairings.', '没有独立配对记录。'));
+    for (const row of rows) console.log(row.id, new Date(row.created).toLocaleString(),
+      say('expires','到期'),new Date(row.expires).toLocaleString(),row.services.join(','));
+    return;
+  }
   if (action === 'uninstall') {
     if (!installed) return console.log(say('Bridge is not installed.', '还没有安装 Bridge。'));
     return maintain(dir,async () => {

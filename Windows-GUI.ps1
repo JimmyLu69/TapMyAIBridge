@@ -142,7 +142,7 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [Application]::EnableVisualStyles()
 $form = [Form]::new()
-$form.Text = 'TapMyAI Bridge 2.1.0'
+$form.Text = 'TapMyAI Bridge 2.2.0'
 $form.Font = [SystemFonts]::MessageBoxFont
 $form.StartPosition = 'CenterScreen'
 $form.AutoScroll = $true

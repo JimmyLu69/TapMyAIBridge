@@ -13,7 +13,7 @@ test('release ZIP passes real updater extraction, offline CLI smoke and version 
   const root=mkdtempSync(join(tmpdir(),'release test '));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const zip=readFileSync(file);
-  const tag_name='v2.1.0', name='TapMyAIBridge-windows.zip';
+  const tag_name='v2.2.0', name='TapMyAIBridge-windows.zip';
   const digest='sha256:'+createHash('sha256').update(zip).digest('hex');
   const browser_download_url='https://github.com/JimmyLu69/TapMyAIBridge/releases/download/'+tag_name+'/'+name;
   for (const platform of ['win32','linux','darwin']) {
